@@ -1,0 +1,84 @@
+"""
+Desktop Studio Launcher — Exact Replica of the Web Studio
+Starts the shared Flask app.py server locally and opens the Web Studio UI
+in a native desktop window (pywebview if available, otherwise Edge/Chrome app mode).
+"""
+
+import os
+import sys
+import socket
+import shutil
+import subprocess
+import threading
+import time
+import webbrowser
+
+if getattr(sys, 'frozen', False):
+    ROOT_DIR = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
+else:
+    ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from app import app as flask_app
+
+
+def _find_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _find_app_browser():
+    candidates = [
+        shutil.which("msedge"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        shutil.which("chrome"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    return next((c for c in candidates if c and os.path.exists(c)), None)
+
+
+def launch_desktop_studio():
+    port = _find_free_port()
+    url = f"http://127.0.0.1:{port}/"
+
+    server_thread = threading.Thread(
+        target=lambda: flask_app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False),
+        daemon=True,
+    )
+    server_thread.start()
+    time.sleep(0.6)
+
+    try:
+        import webview
+        webview.create_window(
+            "PPTX to HTML & SCORM Convertor Studio",
+            url,
+            width=1360,
+            height=860,
+            min_size=(1024, 680),
+        )
+        webview.start()
+        return
+    except ImportError:
+        pass
+
+    browser_exe = _find_app_browser()
+    if browser_exe:
+        proc = subprocess.Popen([browser_exe, f"--app={url}"])
+        proc.wait()
+    else:
+        webbrowser.open(url)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    launch_desktop_studio()

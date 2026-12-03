@@ -1,0 +1,39 @@
+name: Build & Release Desktop App
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-windows-desktop.txt pyinstaller
+
+      - name: Stamp APP_VERSION from tag
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          (Get-Content app.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$ver`"" | Set-Content app.py -NoNewline
+
+      - name: Build SCORM_Studio.exe
+        run: pyinstaller --clean build.spec
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SCORM_Studio.exe
+          generate_release_notes: true

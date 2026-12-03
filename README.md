@@ -1,0 +1,112 @@
+# SCORM Studio — PowerPoint to HTML & SCORM 2004/1.2
+
+A cross-platform PowerPoint (`.pptx`) to standalone HTML & LMS-ready **SCORM 2004 / SCORM 1.2** converter and timeline studio.
+
+Renders slides directly from `.pptx` OpenXML into crisp **native HTML/CSS/SVG DOM** (no Microsoft PowerPoint installation required), pairs them with an NLE-style audio & animation timeline editor (**SCORM Studio**), and packages everything into self-contained HTML or SCORM zips.
+
+---
+
+## Key Features
+
+- **Native HTML/CSS/SVG DOM Rendering (`native_renderer.py`)**
+  - Converts shapes, tables, grouped shapes, theme/gradient backgrounds, inline SVGs, images, embedded videos, speaker notes, and hyperlinks directly from `.pptx` without PowerPoint COM or static slide PNGs.
+- **OpenXML SMIL Animation Engine (`engine.py`)**
+  - Parses and executes raw OpenXML timing primitives (`<p:anim>`, `<p:animScale>`, `<p:animRot>`, `<p:animMotion>` with Bezier paths, `<p:animEffect>`, `<p:animClr>`, `<p:pRg>` paragraph builds, `<p:iterate>` word/letter builds, and `accel`/`decel`/`bounceEnd`/`discrete` easing) via the Web Animations API.
+  - Supports mixed *On Click*, *With Previous*, and *After Previous* steps, plus cumulative click-to-reveal triggers with non-overlapping trigger audio.
+- **Slide Transitions**
+  - Geometric & mask transitions (`Cut`, `Fade`, `Fade Through Black`, `Push`, `Cover`, `Uncover`, `Wipe`, `Split`, `Circle`, `Diamond`, `Plus`, `Wheel`, `Blinds`, `Checkerboard`, `Zoom`, `Reveal`, `Morph`) plus offline WebGL (`gl-transitions`) shaders (`Cube`, `Doorway`, `Page Curl`, `Ripple`, `Swirl`, `Hexagonalize`, `Dissolve`, `Mosaic`, `Wind`, `Swap`, `Flash`).
+- **NLE Timeline Studio (`/studio`)**
+  - Visual multi-track timeline (`V1 · Slides`, `A1 · Audio`) with live playhead scrubbing, slide duration resizing, and draggable animation step markers.
+  - Drag-and-drop MP3/WAV/M4A upload anywhere on the timeline, real-time Web Audio waveforms, left & right edge audio cropping (`trimStartSec` + `durationSec`), drag-to-move across slides, right-click delete, and instant in-memory edits (HTML/SCORM ZIP rebuilt lazily on preview/export).
+- **SCORM 2004 & SCORM 1.2 Export**
+  - Packages `imsmanifest.xml`, XSD schemas (`schemas/`), `APIWrapper.js`, and all media into LMS-compliant `.zip` archives with suspend/resume bookmarking (`cmi.location` / `cmi.core.lesson_location`).
+- **Windows Desktop App + One-Click GitHub Auto-Updater**
+  - Runs natively via `pywebview` (`desktop.py`) or as a standalone `SCORM_Studio.exe` (`build.spec`) with built-in one-click updates from GitHub Releases.
+
+---
+
+## Repository Structure
+
+```text
+ppt-to-html/
+├── app.py                              # Flask web server, Studio APIs & GitHub auto-updater
+├── engine.py                           # OpenXML parser, HTML player generator & SCORM packager
+├── native_renderer.py                  # Pure-Python PPTX -> HTML/CSS/SVG DOM renderer
+├── desktop.py                          # Windows desktop launcher (pywebview / Edge app mode)
+├── cli.py                              # CLI entrypoint
+├── build.spec                          # PyInstaller spec for SCORM_Studio.exe
+├── assets/
+│   ├── icon.png                        # Desktop app logo
+│   └── icon.ico                        # Windows .exe icon
+├── public/
+│   ├── converter.html                  # Drag-and-drop .pptx upload UI
+│   └── studio.html                     # NLE Timeline Studio UI
+├── api/
+│   └── index.py                        # Vercel serverless entrypoint
+├── schemas/                            # SCORM XML Schema Definitions (XSD)
+├── .github/workflows/release.yml       # Auto-builds SCORM_Studio.exe on v* tags
+├── requirements.txt                    # Web / Vercel dependencies
+├── requirements-windows-desktop.txt    # Windows desktop dependencies (pywebview, pywin32)
+├── vercel.json                         # Vercel routing & serverless function config
+└── .vercelignore                       # Excludes .venv, local outputs, and desktop files
+```
+
+---
+
+## Quick Start
+
+### 1. Web App (Windows / Linux / macOS)
+
+```powershell
+# Install web dependencies
+pip install -r requirements.txt
+
+# Start the server
+python app.py
+```
+
+Open `http://localhost:8095` in your browser:
+- `/` — Upload `.pptx` and convert.
+- `/studio` — Edit slide timing, step keyframes, waveforms, and audio crops, then export **HTML** or **SCORM 2004 / 1.2**.
+
+---
+
+### 2. Desktop App (`desktop.py` / `SCORM_Studio.exe`)
+
+```powershell
+# Install desktop dependencies (Windows)
+pip install -r requirements-windows-desktop.txt
+
+# Run from source
+python desktop.py
+```
+
+#### Build `SCORM_Studio.exe` locally
+```powershell
+pip install -r requirements-windows-desktop.txt pyinstaller
+pyinstaller --clean -y build.spec
+```
+Output: `dist/SCORM_Studio.exe`.
+
+#### Automated Releases & One-Click Updates
+Push a version tag to GitHub:
+```powershell
+git tag v1.0.1
+git push github v1.0.1
+```
+GitHub Actions (`.github/workflows/release.yml`) stamps `APP_VERSION` in `app.py`, builds `SCORM_Studio.exe`, and publishes the GitHub Release. Running desktop apps check `/api/update/check` on startup and show a one-click **Update** button when a new release is available.
+
+---
+
+### 3. Deploy to Vercel
+
+1. Import the repository on Vercel with **Root Directory** set to `ppt-to-html`.
+2. Vercel uses `vercel.json`, `api/index.py`, and `requirements.txt` automatically.
+3. Note: Vercel serverless functions have a **4.5 MB** request body limit and ephemeral `/tmp` storage.
+
+---
+
+## Player Controls
+
+- **On-Screen Buttons**: Play/Pause, Previous Slide, Next Slide, Replay Step, Notes, Fullscreen.
+- **Keyboard**: `Space` (Play/Pause in Studio), `ArrowLeft` / `ArrowRight` (±2s scrub in Studio; `Shift` + Arrow for ±0.5s).

@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PowerPoint to Premium HTML Converter</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"
+    rel="stylesheet">
+
+  <style>
+    :root {
+      --font-primary: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+      --bg-app: #0b0f19;
+      --bg-card: rgba(17, 24, 39, 0.7);
+      --border-color: rgba(255, 255, 255, 0.08);
+      --text-main: #f3f4f6;
+      --text-muted: #9ca3af;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-gradient: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
+      --glass-blur: 16px;
+      --shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-primary);
+      background-color: var(--bg-app);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+      position: relative;
+      overflow-x: hidden;
+    }
+
+    /* Ambient background glows */
+    .glow {
+      position: absolute;
+      width: 400px;
+      height: 400px;
+      background: radial-gradient(circle, rgba(59, 130, 246, 0.15) 0%, rgba(0, 0, 0, 0) 70%);
+      border-radius: 50%;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    .glow-1 {
+      top: -100px;
+      left: -100px;
+    }
+
+    .glow-2 {
+      bottom: -100px;
+      right: -100px;
+    }
+
+    .container {
+      position: relative;
+      z-index: 2;
+      max-width: 650px;
+      width: 100%;
+    }
+
+    .card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 24px;
+      padding: 3rem 2.5rem;
+      box-shadow: var(--shadow-lg);
+      backdrop-filter: blur(var(--glass-blur));
+      display: flex;
+      flex-direction: column;
+      gap: 2rem;
+      transition: all 0.3s ease;
+    }
+
+    .header-group {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .brand-icon {
+      width: 64px;
+      height: 64px;
+      background: var(--accent-gradient);
+      border-radius: 16px;
+      margin: 0 auto 1rem auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      box-shadow: 0 8px 20px rgba(59, 130, 246, 0.3);
+    }
+
+    .brand-icon svg {
+      width: 32px;
+      height: 32px;
+      fill: currentColor;
+    }
+
+    h1 {
+      font-family: var(--font-display);
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      background: linear-gradient(to right, #ffffff, #9ca3af);
+      background-clip: text;
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    p.subtitle {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      line-height: 1.6;
+    }
+
+    /* Drag and Drop Zone */
+    .upload-zone {
+      border: 2px dashed rgba(59, 130, 246, 0.3);
+      background-color: rgba(255, 255, 255, 0.01);
+      border-radius: 16px;
+      padding: 3.5rem 2rem;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .upload-zone:hover,
+    .upload-zone.dragover {
+      border-color: var(--accent);
+      background-color: rgba(59, 130, 246, 0.04);
+      transform: translateY(-2px);
+      box-shadow: 0 8px 20px rgba(59, 130, 246, 0.05);
+    }
+
+    .upload-icon {
+      width: 56px;
+      height: 56px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-color);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      transition: all 0.2s ease;
+    }
+
+    .upload-zone:hover .upload-icon,
+    .upload-zone.dragover .upload-icon {
+      background-color: var(--accent);
+      color: white;
+      border-color: var(--accent);
+      box-shadow: 0 0 15px rgba(59, 130, 246, 0.3);
+    }
+
+    .upload-icon svg {
+      width: 24px;
+      height: 24px;
+      fill: currentColor;
+    }
+
+    .upload-text {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .upload-text-main {
+      font-size: 1rem;
+      font-weight: 500;
+    }
+
+    .upload-text-sub {
+      font-size: 0.825rem;
+      color: var(--text-muted);
+    }
+
+    #file-input {
+      display: none;
+    }
+
+    /* Selected File View */
+    .file-details {
+      display: none;
+      background-color: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 1rem 1.25rem;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .file-details.show {
+      display: flex;
+    }
+
+    .file-info {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-width: 0;
+    }
+
+    .pptx-icon {
+      color: #ea580c;
+      display: flex;
+      align-items: center;
+    }
+
+    .pptx-icon svg {
+      width: 24px;
+      height: 24px;
+      fill: currentColor;
+    }
+
+    .file-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .file-name {
+      font-size: 0.9rem;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .file-size {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .remove-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 0.25rem;
+      border-radius: 4px;
+      transition: all 0.2s ease;
+    }
+
+    .remove-btn:hover {
+      background-color: rgba(239, 68, 68, 0.1);
+      color: #ef4444;
+    }
+
+    /* Action Buttons */
+    .btn-convert {
+      background: var(--accent-gradient);
+      color: white;
+      border: none;
+      padding: 1.1rem;
+      border-radius: 12px;
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.3);
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+
+    .btn-convert:hover {
+      box-shadow: 0 6px 20px rgba(59, 130, 246, 0.4);
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+
+    .btn-convert:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+
+    /* Loading Overlay Screen */
+    .loading-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #05070c;
+      z-index: 100;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2.5rem;
+      padding: 2rem;
+    }
+
+    .loading-overlay.active {
+      display: flex;
+    }
+
+    .spinner-box {
+      position: relative;
+      width: 100px;
+      height: 100px;
+    }
+
+    .spinner-ring {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      border: 4px solid transparent;
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+    }
+
+    .spinner-ring-inner {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      border: 3px solid transparent;
+      border-top-color: #8b5cf6;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite reverse;
+    }
+
+    @keyframes spin {
+      0% {
+        transform: rotate(0deg);
+      }
+
+      100% {
+        transform: rotate(360deg);
+      }
+    }
+
+    .status-box {
+      max-width: 400px;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    .status-title {
+      font-family: var(--font-display);
+      font-size: 1.5rem;
+      font-weight: 600;
+      text-align: center;
+      background: linear-gradient(to right, #ffffff, #9ca3af);
+      background-clip: text;
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    /* Progress list steps */
+    .progress-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-color);
+      border-radius: 16px;
+      padding: 1.25rem;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.875rem;
+      color: var(--text-muted);
+      transition: all 0.3s ease;
+    }
+
+    .step-item.active {
+      color: var(--text-main);
+      font-weight: 500;
+    }
+
+    .step-item.completed {
+      color: var(--accent-hover);
+    }
+
+    .step-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.7rem;
+      transition: all 0.2s ease;
+    }
+
+    .step-item.active .step-check {
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, 0.1);
+    }
+
+    .step-item.completed .step-check {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: white;
+    }
+
+    .step-check svg {
+      width: 10px;
+      height: 10px;
+      fill: currentColor;
+      display: none;
+    }
+
+    .step-item.completed .step-check svg {
+      display: block;
+    }
+
+    .error-box {
+      display: none;
+      background-color: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.2);
+      color: #f87171;
+      padding: 1rem;
+      border-radius: 12px;
+      font-size: 0.9rem;
+      text-align: left;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="glow glow-1"></div>
+  <div class="glow glow-2"></div>
+
+  <button id="btn-app-update" style="display:none; position:fixed; top:16px; right:16px; z-index:999; padding:8px 14px; border-radius:8px; border:1px solid #2dd4bf; background:#14b8a6; color:#042f2e; font-weight:700; font-size:13px; cursor:pointer; box-shadow:0 4px 16px rgba(20,184,166,0.35);"></button>
+  <div class="container">
+    <div class="card">
+      <div class="header-group">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3.5 9c.83 0 1.5-.67 1.5-1.5S16.33 9 15.5 9 14 9.67 14 10.5s.67 1.5 1.5 1.5zm-7 0c.83 0 1.5-.67 1.5-1.5S9.33 9 8.5 9 7 9.67 7 10.5 7.67 12 8.5 12zm7.5 3H8v2h8v-2z" />
+          </svg>
+        </div>
+        <h1>Convert PPTX to HTML</h1>
+        <p class="subtitle">Upload your presentation file. The system will convert your slides to pixel-perfect layouts
+          and preserve any embedded MP4 videos.</p>
+      </div>
+
+      <div class="upload-zone" id="upload-zone" onclick="triggerFileSelect()">
+        <div class="upload-icon">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z" />
+          </svg>
+        </div>
+        <div class="upload-text">
+          <span class="upload-text-main">Drag & Drop your PPTX file here</span>
+          <span class="upload-text-sub">or click to browse local files</span>
+        </div>
+        <input type="file" id="file-input" accept=".pptx" onchange="handleFileSelect(event)">
+      </div>
+
+      <div class="file-details" id="file-details">
+        <div class="file-info">
+          <span class="pptx-icon">
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M6 2c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z" />
+            </svg>
+          </span>
+          <div class="file-meta">
+            <span class="file-name" id="file-name">presentation.pptx</span>
+            <span class="file-size" id="file-size">12.5 MB</span>
+          </div>
+        </div>
+        <button class="remove-btn" onclick="clearFile(event)" title="Remove file">
+          <svg style="width: 20px; height: 20px; fill: currentColor;" viewBox="0 0 24 24">
+            <path
+              d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="error-box" id="error-box"></div>
+
+      <button class="btn-convert" id="convert-btn" onclick="startConversion()" disabled>
+        <span>Convert Presentation</span>
+        <svg style="width: 20px; height: 20px; fill: currentColor;" viewBox="0 0 24 24">
+          <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Loading overlay viewport -->
+  <div class="loading-overlay" id="loading-overlay">
+    <div class="spinner-box">
+      <div class="spinner-ring"></div>
+      <div class="spinner-ring-inner"></div>
+    </div>
+
+    <div class="status-box">
+      <h2 class="status-title" id="status-title">Converting Presentation...</h2>
+
+      <div class="progress-steps">
+        <div class="step-item" id="step-upload">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Uploading presentation...</span>
+        </div>
+        <div class="step-item" id="step-engine">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Parsing presentation XML &amp; animations...</span>
+        </div>
+        <div class="step-item" id="step-render">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Building native HTML/CSS/SVG slides...</span>
+        </div>
+        <div class="step-item" id="step-video">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Extracting media and resolving placements...</span>
+        </div>
+        <div class="step-item" id="step-finish">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Finalizing interactive viewer...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let selectedFile = null;
+    const dropZone = document.getElementById('upload-zone');
+    const fileInput = document.getElementById('file-input');
+    const fileDetails = document.getElementById('file-details');
+    const fileNameEl = document.getElementById('file-name');
+    const fileSizeEl = document.getElementById('file-size');
+    const convertBtn = document.getElementById('convert-btn');
+    const errorBox = document.getElementById('error-box');
+    const loadingOverlay = document.getElementById('loading-overlay');
+
+    // Drag-over styling
+    ['dragenter', 'dragover'].forEach(eventName => {
+      dropZone.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+      }, false);
+    });
+
+    ['dragleave', 'drop'].forEach(eventName => {
+      dropZone.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+      }, false);
+    });
+
+    // Drop handler
+    dropZone.addEventListener('drop', (e) => {
+      const dt = e.dataTransfer;
+      const files = dt.files;
+      if (files.length > 0) {
+        validateAndSetFile(files[0]);
+      }
+    });
+
+    function triggerFileSelect() {
+      fileInput.click();
+    }
+
+    function handleFileSelect(e) {
+      if (e.target.files.length > 0) {
+        validateAndSetFile(e.target.files[0]);
+      }
+    }
+
+    function validateAndSetFile(file) {
+      errorBox.style.display = 'none';
+      if (!file.name.endsWith('.pptx')) {
+        showError("Invalid file type. Please select a valid PowerPoint (.pptx) file.");
+        return;
+      }
+      selectedFile = file;
+      fileNameEl.textContent = file.name;
+      fileSizeEl.textContent = formatBytes(file.size);
+
+      dropZone.style.display = 'none';
+      fileDetails.classList.add('show');
+      convertBtn.disabled = false;
+    }
+
+    function clearFile(e) {
+      if (e) e.stopPropagation();
+      selectedFile = null;
+      fileInput.value = '';
+      fileDetails.classList.remove('show');
+      dropZone.style.display = 'flex';
+      convertBtn.disabled = true;
+    }
+
+    function formatBytes(bytes, decimals = 2) {
+      if (bytes === 0) return '0 Bytes';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.style.display = 'block';
+    }
+
+    // Server interactions & progress animation
+    async function startConversion() {
+      if (!selectedFile) return;
+
+      // Show loader overlay
+      loadingOverlay.classList.add('active');
+      errorBox.style.display = 'none';
+
+      const steps = {
+        upload: document.getElementById('step-upload'),
+        engine: document.getElementById('step-engine'),
+        render: document.getElementById('step-render'),
+        video: document.getElementById('step-video'),
+        finish: document.getElementById('step-finish')
+      };
+
+      // Set first step active
+      setStepActive(steps.upload);
+
+      try {
+        // Read file content
+        const arrayBuffer = await selectedFile.arrayBuffer();
+
+        // Setup a simulated timeline animation for the back-end phases while the upload is running
+        let stage = 0;
+        const stageInterval = setInterval(() => {
+          stage++;
+          if (stage === 1) {
+            setStepCompleted(steps.upload);
+            setStepActive(steps.engine);
+          } else if (stage === 3) {
+            setStepCompleted(steps.engine);
+            setStepActive(steps.render);
+          } else if (stage === 8) {
+            setStepCompleted(steps.render);
+            setStepActive(steps.video);
+          } else if (stage === 12) {
+            setStepCompleted(steps.video);
+            setStepActive(steps.finish);
+          }
+        }, 1200);
+
+        // Send POST request
+        const response = await fetch('/upload', {
+          method: 'POST',
+          headers: {
+            'X-File-Name': selectedFile.name
+          },
+          body: arrayBuffer
+        });
+
+        clearInterval(stageInterval);
+
+        if (!response.ok) {
+          const errText = await response.text();
+          throw new Error(errText || "Conversion failed on server.");
+        }
+
+        const data = await response.json();
+
+        // Complete remaining visual checkmarks
+        Object.keys(steps).forEach(k => setStepCompleted(steps[k]));
+
+        document.getElementById('status-title').textContent = "Opening slide deck...";
+
+        // Redirect to slideshow
+        setTimeout(() => {
+          window.location.href = data.redirect;
+        }, 800);
+
+      } catch (err) {
+        loadingOverlay.classList.remove('active');
+        showError("An error occurred during conversion: " + err.message);
+        clearFile();
+      }
+    }
+
+    function setStepActive(el) {
+      el.classList.add('active');
+    }
+
+    function setStepCompleted(el) {
+      el.classList.remove('active');
+      el.classList.add('completed');
+    }
+
+    (async () => {
+      try {
+        const r = await fetch('/api/update/check');
+        if (!r.ok) return;
+        const u = await r.json();
+        const btn = document.getElementById('btn-app-update');
+        if (btn && u.supported && u.hasUpdate) {
+          btn.textContent = `Update to v${u.latest}`;
+          btn.style.display = 'block';
+          btn.onclick = async () => {
+            btn.disabled = true;
+            btn.textContent = 'Updating...';
+            const ar = await fetch('/api/update/apply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ downloadUrl: u.downloadUrl }),
+            });
+            if (ar.ok) {
+              btn.textContent = 'Restarting...';
+              setTimeout(() => location.reload(), 4500);
+            } else {
+              btn.disabled = false;
+              btn.textContent = `Update to v${u.latest}`;
+              alert('Update failed: ' + await ar.text());
+            }
+          };
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+
+</html>

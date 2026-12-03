@@ -1,0 +1,59 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.env
+.venv/
+venv/
+ENV/
+
+# PyInstaller build artifacts & standalone executables
+build/
+dist/
+*.exe
+*.pkg
+*.pyz
+*.toc
+*.spec.bak
+
+# Generated large test presentation HTML outputs
+desktop_app/*.html
+desktop_app/dist/
+b2b_converter/dist/
+B2B/*.html
+B2B/*_SCORM12.zip
+
+# Runtime temporary working & extraction directories
+temp_*/
+temp_pptx_unzip/
+temp_upload/
+temp_export/
+test_unzip/
+html_output/
+uploads/
+studio_state.json
+DM_C02_S12_Project_Review/
+
+# Experimental / Scratch workspaces and debug scripts
+scratch/
+SCRATCH/
+desktop_app/scratch/
+
+# Large presentations, media uploads, and test/SCORM archives
+*.pptx
+*.ppt
+*_SCORM12.zip
+*_SCORM2004.zip
+test.zip
+*.pdf
+*.mp3
+*.wav
+*.m4a
+*.mp4
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
