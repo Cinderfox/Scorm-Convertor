@@ -546,6 +546,7 @@ async function loadProjectsHub() {
 (async function initUpdater() {
   const btn = document.getElementById('btn-app-update');
   const label = btn ? btn.querySelector('.update-label') : null;
+  const verText = document.getElementById('app-version-text');
   if (btn) btn.style.display = 'none';
 
   function showForceUpdateModal(latestVer, downloadUrl, releaseUrl) {
@@ -646,6 +647,9 @@ async function loadProjectsHub() {
     const r = await fetch('/api/update/check');
     if (!r.ok) return;
     const u = await r.json();
+    if (verText && u.current) {
+      verText.textContent = `Version ${u.current}`;
+    }
     if (!u.supported || !u.desktop || !u.hasUpdate) {
       if (btn) btn.style.display = 'none';
       return;

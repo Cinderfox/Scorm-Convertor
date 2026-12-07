@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.9"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
