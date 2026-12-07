@@ -491,6 +491,9 @@ def api_update_apply():
                     if total_len > 0:
                         _UPDATE_PROGRESS["pct"] = min(99, int((downloaded * 100) / total_len))
 
+            if total_len > 0 and downloaded < total_len:
+                raise RuntimeError(f"Incomplete download ({downloaded}/{total_len} bytes)")
+
             _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
             cur_exe = sys.executable
             bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
@@ -498,22 +501,25 @@ def api_update_apply():
                 bf.write(
                     "@echo off\r\n"
                     "setlocal\r\n"
+                    "timeout /t 1 /nobreak >nul\r\n"
                     "set /a MTRIES=0\r\n"
                     ":do_move\r\n"
                     f'move /Y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
-                    "if errorlevel 1 (\r\n"
-                    "  set /a MTRIES+=1\r\n"
-                    "  if %MTRIES% LSS 40 (\r\n"
-                    "    ping -n 1 -w 250 127.0.0.1 >nul\r\n"
-                    "    goto do_move\r\n"
-                    "  )\r\n"
+                    "if not errorlevel 1 goto moved\r\n"
+                    "set /a MTRIES+=1\r\n"
+                    "if %MTRIES% LSS 20 (\r\n"
+                    "  timeout /t 1 /nobreak >nul\r\n"
+                    "  goto do_move\r\n"
                     ")\r\n"
+                    "goto done\r\n"
+                    ":moved\r\n"
                     'set "_MEIPASS2="\r\n'
                     'set "_PYI_APPLICATION_HOME_DIR="\r\n'
                     'set "_PYI_ARCHIVE_FILE="\r\n'
                     'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
                     'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
                     f'start "" "{cur_exe}"\r\n'
+                    ":done\r\n"
                     'del "%~f0"\r\n'
                 )
             clean_env = {
