@@ -21,6 +21,8 @@ else:
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+os.environ["SCORM_DESKTOP"] = "1"
+
 from app import app as flask_app
 
 
@@ -56,7 +58,7 @@ def launch_desktop_studio():
     try:
         import webview
         webview.create_window(
-            "PPTX to HTML & SCORM Convertor Studio",
+            "SCORM Studio",
             url,
             width=1360,
             height=860,
@@ -64,7 +66,7 @@ def launch_desktop_studio():
         )
         webview.start()
         return
-    except ImportError:
+    except Exception:
         pass
 
     browser_exe = _find_app_browser()

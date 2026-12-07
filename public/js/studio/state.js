@@ -1,0 +1,325 @@
+let studioState = { hasDeck: false, name: '', slides: [] };
+let pxPerSec = 55;
+let playheadSec = 0;
+let currentSlide = 0;
+let currentStep = 0;
+let selectedAudioKey = null;
+
+let isPlaying = false;
+let playRaf = null;
+let lastTickMs = 0;
+const previewAudioMap = {};
+const waveformCache = {};
+let waveCtx = null;
+
+function drawClipWaveform(canvas, audioKey, trimInSec, durSec, isLoop = false) {
+  const wf = waveformCache[audioKey];
+  if (!canvas || !wf || !wf.peaks || !wf.duration) return;
+  const w = Math.max(20, Math.round(canvas.clientWidth || parseFloat(canvas.parentElement.style.width) || 60));
+  const h = Math.max(20, Math.round(canvas.clientHeight || 42));
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#2dd4bf';
+  const total = wf.peaks.length;
+  const barW = 2;
+  const step = 3;
+  const loopSpan = Math.max(0.1, wf.duration - trimInSec);
+  for (let x = 0; x < w; x += step) {
+    const elapsed = (x / w) * durSec;
+    let tSec = trimInSec + elapsed;
+    if (isLoop && tSec >= wf.duration) {
+      tSec = trimInSec + (elapsed % loopSpan);
+    }
+    if (!isLoop && tSec > wf.duration) {
+      ctx.fillRect(x, Math.round(h / 2), barW, 1);
+      continue;
+    }
+    const frac = Math.max(0, Math.min(0.9999, tSec / wf.duration));
+    const idx = Math.min(total - 1, Math.floor(frac * total));
+    const amp = wf.peaks[idx] || 0;
+    const barH = Math.max(2, Math.round(amp * (h - 6)));
+    ctx.fillRect(x, Math.round((h - barH) / 2), barW, barH);
+  }
+}
+
+async function ensureWaveform(audioKey, canvas, trimInSec, durSec, isLoop = false) {
+  if (waveformCache[audioKey] === 'loading') return;
+  if (waveformCache[audioKey]) {
+    drawClipWaveform(canvas, audioKey, trimInSec, durSec, isLoop);
+    return;
+  }
+  waveformCache[audioKey] = 'loading';
+  try {
+    if (!waveCtx) waveCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const res = await fetch(`/api/studio/audio/${encodeURIComponent(audioKey)}`);
+    const buf = await res.arrayBuffer();
+    const decoded = await waveCtx.decodeAudioData(buf);
+    const ch = decoded.getChannelData(0);
+    const bins = Math.min(2000, Math.max(120, Math.round(decoded.duration * 25)));
+    const blockSize = Math.max(1, Math.floor(ch.length / bins));
+    const peaks = new Float32Array(bins);
+    let maxPeak = 0.01;
+    for (let i = 0; i < bins; i++) {
+      let peak = 0;
+      const start = i * blockSize;
+      const end = Math.min(ch.length, start + blockSize);
+      for (let j = start; j < end; j += Math.max(1, Math.floor(blockSize / 32))) {
+        const v = Math.abs(ch[j]);
+        if (v > peak) peak = v;
+      }
+      peaks[i] = peak;
+      if (peak > maxPeak) maxPeak = peak;
+    }
+    for (let i = 0; i < bins; i++) peaks[i] /= maxPeak;
+    waveformCache[audioKey] = { duration: decoded.duration, peaks };
+    renderTimeline();
+  } catch (_) {
+    delete waveformCache[audioKey];
+  }
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => { t.style.display = 'none'; }, 2800);
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, sec);
+  const mins = Math.floor(s / 60);
+  const rem = (s % 60).toFixed(1).padStart(4, '0');
+  return `${String(mins).padStart(2, '0')}:${rem}`;
+}
+
+function getSlideRanges() {
+  let cursor = 0;
+  return studioState.slides.map((s, idx) => {
+    const dur = Math.max(1, Number(s.durationSec) || 6);
+    const r = { index: idx, start: cursor, end: cursor + dur, duration: dur };
+    cursor += dur;
+    return r;
+  });
+}
+
+function getTotalDuration() {
+  const ranges = getSlideRanges();
+  return ranges.length ? ranges[ranges.length - 1].end : 0;
+}
+
+function getSlideStepTimes(slide) {
+  const sc = Math.max(1, slide?.stepsCount || 1);
+  const dur = Math.max(1, Number(slide?.durationSec) || 6);
+  if (Array.isArray(slide?.stepTimes) && slide.stepTimes.length === sc) {
+    return slide.stepTimes.map(Number);
+  }
+  return Array.from({ length: sc }, (_, i) => Number(((i / sc) * dur).toFixed(2)));
+}
+
+function timeToSlideOffset(tSec) {
+  const ranges = getSlideRanges();
+  if (!ranges.length) return { slideIndex: 0, stepIndex: 0, offsetSec: 0 };
+  const clamped = Math.max(0, Math.min(tSec, ranges[ranges.length - 1].end - 0.01));
+  for (const r of ranges) {
+    if (clamped >= r.start && clamped < r.end) {
+      const offsetSec = Math.max(0, clamped - r.start);
+      const times = getSlideStepTimes(studioState.slides[r.index]);
+      let stepIndex = 0;
+      for (let i = 0; i < times.length; i++) {
+        if (offsetSec + 0.02 >= times[i]) stepIndex = i;
+      }
+      return { slideIndex: r.index, stepIndex, offsetSec };
+    }
+  }
+  const last = ranges[ranges.length - 1];
+  return { slideIndex: last.index, stepIndex: 0, offsetSec: 0 };
+}
+
+function getAllClips() {
+  const ranges = getSlideRanges();
+  const clips = [];
+  studioState.slides.forEach((s, sIdx) => {
+    const slideStart = ranges[sIdx] ? ranges[sIdx].start : 0;
+    const times = getSlideStepTimes(s);
+    (s.audioCues || []).forEach(c => {
+      if (c.triggerStep !== null && c.triggerStep !== undefined) return;
+      const stepIdx = Math.min(times.length - 1, Math.max(0, Number(c.step) || 0));
+      const stepBaseSec = times[stepIdx] || 0;
+      const delaySec = (Number(c.delayMs) || 0) / 1000;
+      clips.push({
+        ...c,
+        slideIndex: sIdx,
+        step: stepIdx,
+        startSec: slideStart + stepBaseSec + delaySec,
+        durationSec: Math.max(0.5, Number(c.durationSec) || 5),
+      });
+    });
+  });
+  return clips;
+}
+
+async function loadProjectsList() {
+  const sel = document.getElementById('project-switcher');
+  if (!sel) return;
+  try {
+    const res = await fetch('/api/studio/projects');
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = data.projects || [];
+    const activeId = data.activeId || studioState.projectId;
+    sel.innerHTML = list.length
+      ? list.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')
+      : `<option value="">${escapeHtml(studioState.name || 'No Project')}</option>`;
+    sel.onchange = async () => {
+      const pid = sel.value;
+      if (!pid || pid === studioState.projectId) return;
+      const overlay = document.getElementById('studio-switching-overlay');
+      const titleEl = document.getElementById('studio-switch-title');
+      const selectedLabel = sel.options[sel.selectedIndex]?.textContent || 'Project';
+      if (titleEl) titleEl.textContent = `Opening "${selectedLabel}"...`;
+      if (overlay) overlay.style.display = 'flex';
+      try {
+        const r = await fetch('/api/studio/projects/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: pid }),
+        });
+        if (r.ok) {
+          playheadSec = 0;
+          currentSlide = 0;
+          currentStep = 0;
+          await loadState();
+          showToast(`Loaded "${selectedLabel}"`);
+        } else {
+          showToast('Failed to switch project');
+        }
+      } finally {
+        if (overlay) overlay.style.display = 'none';
+      }
+    };
+  } catch (_) {}
+}
+
+function wireHeaderProjectAndPreviewControls() {
+  const prevBtn = document.getElementById('btn-learner-preview');
+  const modal = document.getElementById('learner-preview-modal');
+  const frame = document.getElementById('learner-preview-frame');
+  const closeBtn = document.getElementById('btn-close-preview');
+  const closePreviewModal = () => {
+    if (!modal || modal.style.display === 'none') return;
+    modal.style.display = 'none';
+    if (frame) frame.src = 'about:blank';
+  };
+  if (prevBtn && modal && frame && !prevBtn._wired) {
+    prevBtn._wired = true;
+    prevBtn.onclick = () => {
+      frame.src = '/preview?t=' + Date.now();
+      modal.style.display = 'flex';
+    };
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closePreviewModal();
+    });
+    frame.addEventListener('load', () => {
+      try {
+        frame.contentWindow?.document?.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape') closePreviewModal();
+        });
+      } catch (_) {}
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && modal.style.display === 'flex') {
+        e.preventDefault();
+        closePreviewModal();
+      }
+    });
+  }
+  if (closeBtn && modal && frame && !closeBtn._wired) {
+    closeBtn._wired = true;
+    closeBtn.onclick = closePreviewModal;
+  }
+  const btnExportProj = document.getElementById('btn-export-proj');
+  if (btnExportProj && !btnExportProj._wired) {
+    btnExportProj._wired = true;
+    btnExportProj.onclick = () => {
+      window.location.href = '/api/studio/project/export';
+    };
+  }
+  const inputImportProj = document.getElementById('input-import-proj');
+  if (inputImportProj && !inputImportProj._wired) {
+    inputImportProj._wired = true;
+    inputImportProj.onchange = async () => {
+      const file = inputImportProj.files && inputImportProj.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/studio/project/import', { method: 'POST', body: fd });
+      if (res.ok) {
+        showToast('Project loaded');
+        window.location.reload();
+      } else {
+        const msg = await res.text().catch(() => '');
+        showToast(msg || 'Failed to load project');
+      }
+      inputImportProj.value = '';
+    };
+  }
+  const expBtn = document.getElementById('btn-export-menu');
+  const expMenu = document.getElementById('export-menu');
+  if (expBtn && expMenu && !expBtn._wired) {
+    expBtn._wired = true;
+    expBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = expMenu.classList.toggle('open');
+      expBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    document.addEventListener('click', () => {
+      expMenu.classList.remove('open');
+      expBtn.setAttribute('aria-expanded', 'false');
+    });
+    expMenu.querySelectorAll('a').forEach(a => {
+      a.addEventListener('click', () => { expMenu.classList.remove('open'); });
+    });
+  }
+}
+
+async function loadState() {
+  const res = await fetch('/api/studio/state');
+  studioState = await res.json();
+  wireHeaderProjectAndPreviewControls();
+  await loadProjectsList();
+
+  if (!studioState.hasDeck) {
+    document.getElementById('deck-title').textContent = 'No Deck';
+    document.getElementById('empty-state').style.display = 'flex';
+    document.getElementById('editor-shell').style.display = 'none';
+    return;
+  }
+
+  document.getElementById('deck-title').textContent = studioState.name;
+  document.getElementById('empty-state').style.display = 'none';
+  document.getElementById('editor-shell').style.display = 'flex';
+  mountedMonitorSlide = -1;
+
+  syncPlayheadToSlideStep();
+  renderAll();
+}
+
+function syncPlayheadToSlideStep() {
+  const pos = timeToSlideOffset(playheadSec);
+  currentSlide = pos.slideIndex;
+  currentStep = pos.stepIndex;
+}
+
+function renderAll() {
+  renderMediaBin();
+  renderMonitor();
+  renderInspector();
+  renderTimeline();
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}

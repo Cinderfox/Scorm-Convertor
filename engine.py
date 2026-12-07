@@ -78,7 +78,7 @@ B2B_MIN_STEP_INTERVAL_MS = 120      # never flip steps faster than this
 B2B_MIN_FADE_MS = 150
 B2B_MAX_FADE_MS = 2000
 B2B_MAX_STEPS_PER_SLIDE = 80        # beyond this, staggered sub-steps are merged
-B2B_MAX_INTERACTIVE_PER_SLIDE = 24
+B2B_MAX_INTERACTIVE_PER_SLIDE = 120
 B2B_SUBSTEP_MERGE_MS = (200, 400, 800, 1600, 10 ** 9)
 
 
@@ -356,67 +356,72 @@ def _extract_smil_ops(container):
     return ops
 
 
-def _xml_effects_in(container):
+def _xml_effects_in(container, inherited_delay=0):
     """Effects (document order) under a main sequence / interactive sequence node."""
     out = []
-    for c in container.iter('{%s}cTn' % _NS_P):
-        preset_class = c.attrib.get('presetClass')
-        if not preset_class:
-            continue
-        preset_id = c.attrib.get('presetID', '')
-        preset_subtype = c.attrib.get('presetSubtype', '')
-        node_type = c.attrib.get('nodeType', '')
-        trig = 'click' if node_type == 'clickEffect' else ('after' if node_type == 'afterEffect' else 'with')
-        sids = []
-        prg = None
-        for s in c.iter('{%s}spTgt' % _NS_P):
-            sp = s.attrib.get('spid')
-            if sp is not None and sp not in sids:
-                sids.append(sp)
-            if prg is None:
-                pr = s.find('.//p:pRg', _PNS)
-                if pr is not None:
+    for child in container:
+        tag = child.tag.split('}')[-1]
+        if tag == 'cTn':
+            preset_class = child.attrib.get('presetClass')
+            cond = child.find('p:stCondLst/p:cond', _PNS)
+            own_delay = _to_ms(cond.attrib.get('delay')) if cond is not None else 0
+            total_delay = inherited_delay + own_delay
+            if preset_class:
+                preset_id = child.attrib.get('presetID', '')
+                preset_subtype = child.attrib.get('presetSubtype', '')
+                node_type = child.attrib.get('nodeType', '')
+                trig = 'click' if node_type == 'clickEffect' else ('after' if node_type == 'afterEffect' else 'with')
+                sids = []
+                prg = None
+                for s in child.iter('{%s}spTgt' % _NS_P):
+                    sp = s.attrib.get('spid')
+                    if sp is not None and sp not in sids:
+                        sids.append(sp)
+                    if prg is None:
+                        pr = s.find('.//p:pRg', _PNS)
+                        if pr is not None:
+                            try:
+                                prg = [int(pr.attrib.get('st', 0)), int(pr.attrib.get('end', 0))]
+                            except ValueError:
+                                pass
+                if sids:
+                    dur = 0
+                    for d in child.iter('{%s}cTn' % _NS_P):
+                        if d is child:
+                            continue
+                        v = d.attrib.get('dur')
+                        if v and v.isdigit():
+                            dur = max(dur, int(v))
+                    path = None
+                    for am in child.iter('{%s}animMotion' % _NS_P):
+                        path = _parse_motion_path_end(am.attrib.get('path'))
+                        if path:
+                            break
                     try:
-                        prg = [int(pr.attrib.get('st', 0)), int(pr.attrib.get('end', 0))]
+                        sid = int(sids[0])
+                        ops = _extract_smil_ops(child)
+                        iter_info = None
+                        it_el = child.find('.//p:iterate', _PNS)
+                        if it_el is not None and it_el.attrib.get('type') in ('wd', 'lt'):
+                            step_ms = 50
+                            pct_el = it_el.find('p:tmPct', _PNS)
+                            abs_el = it_el.find('p:tmAbs', _PNS)
+                            if abs_el is not None and abs_el.attrib.get('val', '').isdigit():
+                                step_ms = int(abs_el.attrib['val'])
+                            elif pct_el is not None and pct_el.attrib.get('val', '').isdigit():
+                                step_ms = max(20, int(round((dur or 400) * int(pct_el.attrib['val']) / 100000.0)))
+                            iter_info = {'type': it_el.attrib['type'], 'stepMs': step_ms}
+                        out.append({'sid': sid, 'trig': trig, 'delay': total_delay, 'dur': dur or 400,
+                                    'kind': _norm_effect_kind(preset_class), 'path': path,
+                                    'preset': _map_ppt_preset(preset_class, preset_id, preset_subtype),
+                                    'media': preset_class == 'mediacall',
+                                    'ops': ops, 'prg': prg, 'iter': iter_info})
                     except ValueError:
                         pass
-        if not sids:
-            continue
-        cond = c.find('p:stCondLst/p:cond', _PNS)
-        delay = _to_ms(cond.attrib.get('delay')) if cond is not None else 0
-        dur = 0
-        for d in c.iter('{%s}cTn' % _NS_P):
-            if d is c:
                 continue
-            v = d.attrib.get('dur')
-            if v and v.isdigit():
-                dur = max(dur, int(v))
-        path = None
-        for am in c.iter('{%s}animMotion' % _NS_P):
-            path = _parse_motion_path_end(am.attrib.get('path'))
-            if path:
-                break
-        try:
-            sid = int(sids[0])
-        except ValueError:
-            continue
-        ops = _extract_smil_ops(c)
-        iter_info = None
-        it_el = c.find('.//p:iterate', _PNS)
-        if it_el is not None and it_el.attrib.get('type') in ('wd', 'lt'):
-            step_ms = 50
-            pct_el = it_el.find('p:tmPct', _PNS)
-            abs_el = it_el.find('p:tmAbs', _PNS)
-            if abs_el is not None and abs_el.attrib.get('val', '').isdigit():
-                step_ms = int(abs_el.attrib['val'])
-            elif pct_el is not None and pct_el.attrib.get('val', '').isdigit():
-                step_ms = max(20, int(round((dur or 400) * int(pct_el.attrib['val']) / 100000.0)))
-            iter_info = {'type': it_el.attrib['type'], 'stepMs': step_ms}
-        out.append({'sid': sid, 'trig': trig, 'delay': delay, 'dur': dur or 400,
-                    'kind': _norm_effect_kind(preset_class), 'path': path,
-                    'preset': _map_ppt_preset(preset_class, preset_id, preset_subtype),
-                    'media': preset_class == 'mediacall',
-                    'ops': ops, 'prg': prg, 'iter': iter_info})
+            out.extend(_xml_effects_in(child, total_delay))
+        else:
+            out.extend(_xml_effects_in(child, inherited_delay))
     return out
 
 
@@ -731,10 +736,41 @@ def _assemble_anim_info(main_effects, interactive=None, extras=None, text_link_b
         trig_id = item.get('trigger')
         if trig_id is None:
             continue
-        effs = [(e['sid'], e['kind'] == 'exit', e['kind'], e['path'], e.get('preset', 'fade'), e.get('dur', 400), e.get('ops', []), e.get('prg'), e.get('iter'))
-                for e in item.get('effects', []) if not e.get('media')]
+        effs = []
+        chain_end = 0
+        group_start = 0
+        for e in item.get('effects', []):
+            if e.get('media'):
+                continue
+            t = e.get('trig', 'with')
+            d = int(e.get('delay') or 0)
+            dur = int(e.get('dur') or 400)
+            if t == 'click':
+                start_ms = d
+                group_start = 0
+            elif t == 'after':
+                start_ms = chain_end + d
+                group_start = chain_end
+            else:
+                start_ms = group_start + d
+            chain_end = max(chain_end, start_ms + dur)
+            effs.append((e['sid'], e['kind'] == 'exit', e['kind'], e['path'], e.get('preset', 'fade'),
+                         e.get('dur', 400), e.get('ops', []), e.get('prg'), e.get('iter'), start_ms))
         if effs:
             interactive_effects.setdefault(str(trig_id), []).extend(effs)
+
+    # Strip redundant main-sequence flash-on / flash-off setup pairs (appear + disappear on interactive shapes)
+    inter_sids = {e[0] for effs in interactive_effects.values() for e in effs}
+    if len(waves) == 2 and all(st == 'auto' for st in step_triggers[1:]):
+        w0_sids = {e[0] for e in waves[0] if e[2] == 'entr' and e[4] == 'appear'}
+        w1_sids = {e[0] for e in waves[1] if e[2] == 'exit' and e[4] == 'disappear'}
+        if w0_sids and w0_sids == w1_sids and w0_sids.issubset(inter_sids):
+            waves = []
+            step_triggers = ['auto']
+            step_times = [0]
+            step_intervals = [0]
+            step_durations = [0]
+            linear_steps_count = 1
     if len(interactive_effects) > B2B_MAX_INTERACTIVE_PER_SLIDE:
         _b2b_log(f"A slide has {len(interactive_effects)} click-to-reveal triggers; only the first "
                  f"{B2B_MAX_INTERACTIVE_PER_SLIDE} are kept.")
@@ -1984,7 +2020,7 @@ function LMSIsInitialized() {
 }
 '''
 
-def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_data_obj=None, image_data_obj=None):
+def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_data_obj=None, image_data_obj=None, player_settings=None):
     """
     Generates the standalone interactive HTML deck with native HTML/CSS/SVG DOM slides
     and CSS/JS progressive animations (zero slide PNG snapshots).
@@ -1995,6 +2031,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         audio_data_obj = {}
     if image_data_obj is None:
         image_data_obj = video_data_obj.get("__images__", {}) if isinstance(video_data_obj, dict) else {}
+    if player_settings is None:
+        player_settings = {"playbackMode": "autoplay", "navMode": "strict", "resumeMode": "always", "showMute": True, "showMenu": True, "playerTheme": "light"}
     clean_videos = {k: v for k, v in video_data_obj.items() if k != "__images__"}
 
     def js_safe_json(data):
@@ -2067,23 +2105,21 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     #interactive-slide-container {
-      width: 100%;
-      height: auto;
-      max-width: 100%;
-      max-height: 100%;
-      aspect-ratio: 16 / 9;
       position: relative;
       overflow: hidden;
-      background-color: #ffffff;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+      background-color: transparent;
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
       border-radius: 4px;
+      flex-shrink: 0;
+      user-select: none;
+      -webkit-user-select: none;
     }
 
     #interactive-slide-bg {
       width: 100%;
       height: 100%;
       position: relative;
-      cursor: pointer;
+      cursor: default;
       overflow: hidden;
     }
 
@@ -2145,8 +2181,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.92);
-      color: #f8fafc;
+      background: rgba(248, 250, 252, 0.76);
+      backdrop-filter: blur(3px);
+      color: #0f172a;
       z-index: 9999;
       flex-direction: column;
       align-items: center;
@@ -2154,6 +2191,32 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       text-align: center;
       padding: 24px;
       gap: 12px;
+    }
+    @keyframes phoneTilt {
+      0%, 15% { transform: rotate(0deg); }
+      45%, 75% { transform: rotate(-90deg); }
+      100% { transform: rotate(0deg); }
+    }
+    .rotate-phone-icon {
+      animation: phoneTilt 1.35s ease-in-out infinite;
+      transform-origin: center;
+    }
+    .rotate-btn {
+      margin-top: 8px;
+      padding: 9px 18px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-weight: 600;
+      font-size: 0.875rem;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .rotate-btn:hover {
+      background: #f1f5f9;
+      border-color: #94a3b8;
     }
     @media (max-width: 900px) and (orientation: portrait) {
       #rotate-prompt:not(.dismissed) { display: flex; }
@@ -2217,13 +2280,22 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       height: 52px;
       background-color: #e2e8f0;
       border-top: 1px solid #cbd5e1;
-      display: flex;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
       align-items: center;
-      justify-content: space-between;
+      gap: 12px;
       padding: 0 16px;
       z-index: 90;
       user-select: none;
       flex-shrink: 0;
+    }
+
+    .control-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      justify-self: start;
     }
 
     .nav-pill {
@@ -2233,6 +2305,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       background-color: #cbd5e1;
       padding: 3px 8px;
       border-radius: 20px;
+      justify-self: center;
     }
 
     .nav-btn {
@@ -2250,9 +2323,64 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       box-shadow: 0 1px 3px rgba(0,0,0,0.1);
     }
     .nav-btn:hover { background-color: #f8fafc; color: #0f172a; transform: scale(1.05); }
+    .nav-btn.is-gated { background-color: #f1f5f9; color: #94a3b8; box-shadow: none; cursor: not-allowed; }
+    .nav-btn.is-gated svg { opacity: 0.45; }
+    .nav-btn.is-gated:hover { background-color: #f1f5f9; color: #94a3b8; transform: none; }
+    .nav-btn:focus-visible, .fullscreen-btn:focus-visible, .toc-item:focus-visible {
+      outline: 2px solid #2563eb;
+      outline-offset: 2px;
+    }
     .nav-btn svg { width: 18px; height: 18px; fill: currentColor; }
+    .module-progress-bar {
 
-    .control-right { display: flex; align-items: center; gap: 12px; }
+      position: relative;
+      width: 100%;
+      height: 4px;
+      background: #cbd5e1;
+      flex-shrink: 0;
+      transition: height 0.12s ease;
+    }
+    .module-progress-bar:hover {
+      height: 6px;
+    }
+    .module-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2563eb, #0ea5e9);
+      transition: width 0.08s linear;
+    }
+    [data-tip] { position: relative; }
+    [data-tip]::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: calc(100% + 9px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: #000000;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.3;
+      padding: 5px 9px;
+      border-radius: 5px;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 2000;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+    .control-left [data-tip]::after {
+      left: 0;
+      transform: none;
+    }
+    .control-right [data-tip]::after {
+      left: auto;
+      right: 0;
+      transform: none;
+    }
+    [data-tip]:hover::after { opacity: 1; }
+
+    .control-right { display: flex; align-items: center; gap: 10px; justify-self: end; }
 
     .slide-indicator {
       font-size: 0.85rem;
@@ -2279,24 +2407,196 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
     .fullscreen-btn:hover { background-color: #cbd5e1; color: #0f172a; }
     .fullscreen-btn svg { width: 20px; height: 20px; fill: currentColor; }
+
+    .slide-title-bar {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #334155;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 36vw;
+      margin: 0 12px;
+    }
+    .lock-hint-pill {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: #b45309;
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .lock-hint-pill.visible { display: inline-flex; }
+    .speed-btn {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-variant-numeric: tabular-nums;
+    }
+    .speed-btn:hover { background: #f8fafc; color: #0f172a; }
+    [data-trigger-step], .trigger-hotspot {
+      transition: filter 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    }
+    [data-trigger-step]:hover, .trigger-hotspot:hover {
+      filter: drop-shadow(0 0 6px rgba(59, 130, 246, 0.55));
+      cursor: pointer;
+    }
+    body.theme-dark .control-bar {
+      background-color: #0f172a;
+      border-top-color: #1e293b;
+    }
+    body.theme-dark .nav-pill { background-color: #1e293b; }
+    body.theme-dark .nav-btn { background-color: #334155; color: #f1f5f9; }
+    body.theme-dark .nav-btn:hover { background-color: #475569; color: #ffffff; }
+    body.theme-dark .nav-btn.is-gated:hover { background-color: #334155; color: #f1f5f9; }
+    body.theme-dark .slide-title-bar { color: #e2e8f0; }
+    body.theme-dark .slide-indicator, body.theme-dark .speed-btn {
+      background: #1e293b;
+      border-color: #334155;
+      color: #e2e8f0;
+    }
+    body.theme-dark .fullscreen-btn { color: #cbd5e1; }
+    body.theme-dark .fullscreen-btn:hover { background-color: #1e293b; color: #ffffff; }
+    body.theme-dark .toc-drawer { background: #0f172a; border-right-color: #1e293b; }
+    body.theme-dark .toc-header { color: #cbd5e1; border-bottom-color: #1e293b; }
+    body.theme-dark .toc-item { color: #cbd5e1; }
+    body.theme-dark .toc-item:hover { background: #1e293b; }
+    body.theme-dark .toc-item.active { background: #1e3a8a; border-color: #3b82f6; color: #ffffff; }
+    body.theme-dark .lock-hint-pill { background: #451a03; border-color: #92400e; color: #fde68a; }
+    @media (max-width: 640px) {
+      .control-bar { padding: 0 8px; height: 48px; }
+      .slide-title-bar, .lock-hint-pill { display: none !important; }
+      .control-right { gap: 6px; }
+      .nav-btn { width: 32px; height: 32px; }
+    }
+
+    /* ── Slide Menu (TOC) Drawer & Resume Toast ── */
+    .toc-drawer {
+      width: 260px;
+      background: #ffffff;
+      border-right: 1px solid #cbd5e1;
+      display: none;
+      flex-direction: column;
+      flex-shrink: 0;
+      z-index: 80;
+    }
+    .toc-drawer.open { display: flex; }
+    .toc-header {
+      padding: 12px 14px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #475569;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .toc-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+    }
+    .toc-list::-webkit-scrollbar { width: 5px; }
+    .toc-list::-webkit-scrollbar-track { background: transparent; }
+    .toc-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.55); border-radius: 999px; }
+    .toc-list::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.8); }
+    .toc-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #334155;
+      font-size: 0.82rem;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      width: 100%;
+    }
+    .toc-item:hover { background: #f1f5f9; }
+    .toc-item.active {
+      background: #eff6ff;
+      border-color: #bfdbfe;
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+    .toc-item-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .toc-check {
+      color: #16a34a;
+      font-weight: 700;
+      font-size: 0.8rem;
+      flex-shrink: 0;
+    }
+    .player-toast {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 8px 16px;
+      border-radius: 999px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.25);
+      z-index: 9500;
+      display: none;
+      pointer-events: none;
+    }
   </style>
 </head>
 <body>
 
   <div id="rotate-prompt">
-    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <svg class="rotate-phone-icon" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <rect x="6" y="2" width="12" height="20" rx="2" ry="2"></rect>
       <path d="M12 18h.01"></path>
     </svg>
-    <div style="font-size:1.05rem;font-weight:700;">Rotate to Landscape</div>
-    <div style="font-size:0.85rem;color:#cbd5e1;max-width:280px;">This presentation is designed in widescreen. Rotate your phone sideways for the best view.</div>
-    <button onclick="document.getElementById('rotate-prompt').classList.add('dismissed')" style="margin-top:8px;padding:8px 16px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-weight:600;cursor:pointer;">Continue in Portrait</button>
+    <div style="font-size:1.05rem;font-weight:700;color:#0f172a;">Rotate to Landscape</div>
+    <div style="font-size:0.85rem;color:#475569;max-width:290px;line-height:1.45;">This learning module is designed for widescreen viewing. Rotate your device sideways for the best experience.</div>
+    <button class="rotate-btn" onclick="document.getElementById('rotate-prompt').classList.add('dismissed')">Continue in Portrait</button>
   </div>
+
+  <div class="player-toast" id="player-toast"></div>
 
   <div id="player-wrapper">
 
     <!-- Middle row: slide viewport -->
     <div class="content-row">
+      <aside class="toc-drawer" id="toc-drawer" aria-label="Module slides">
+        <div class="toc-header">
+          <span>Module Outline</span>
+          <button class="fullscreen-btn" onclick="toggleTocDrawer()" style="width:24px;height:24px;" data-tip="Close Menu">
+            <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+          </button>
+        </div>
+        <div class="toc-list" id="toc-list"></div>
+      </aside>
 
       <!-- Slide area -->
       <div class="slide-viewport">
@@ -2314,27 +2614,45 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     </div>
 
+    <!-- Video-style full-width progress bar -->
+    <div class="module-progress-bar" id="module-progress-bar" aria-label="Module progress">
+      <div class="module-progress-fill" id="module-progress-fill"></div>
+    </div>
+
     <!-- Bottom control bar -->
     <div class="control-bar">
+      <div class="control-left">
+        <button class="fullscreen-btn" id="toc-btn" onclick="toggleTocDrawer()" data-tip="Module Outline" aria-label="Toggle Module Outline">
+          <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
+        </button>
+        <span class="slide-indicator" id="slide-indicator" aria-live="polite">01 / 01</span>
+        <span class="slide-title-bar" id="slide-title-bar"></span>
+      </div>
+
       <div class="nav-pill">
-        <button class="nav-btn" onclick="manualPrev()" title="Previous Step / Slide">
+        <button class="nav-btn" id="prev-btn" onclick="manualPrev()" data-tip="Previous Slide" aria-label="Previous Slide">
           <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
         </button>
-        <button class="nav-btn" id="play-pause-btn" onclick="togglePlayPause()" title="Play / Pause">
+        <button class="nav-btn" id="play-pause-btn" onclick="togglePlayPause()" data-tip="Play / Pause" aria-label="Play or Pause">
           <svg id="play-icon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
           <svg id="pause-icon" viewBox="0 0 24 24" style="display:none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
         </button>
-        <button class="nav-btn" onclick="manualNext()" title="Next Step / Slide">
-          <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
-        </button>
-        <button class="nav-btn" id="replay-btn" onclick="replayCurrentStep()" title="Replay Current Animation">
+        <button class="nav-btn" id="replay-btn" onclick="replayCurrentSlide()" data-tip="Replay Slide" aria-label="Replay Current Slide">
           <svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+        </button>
+        <button class="nav-btn" id="next-btn" onclick="manualNext()" data-tip="Next Slide" aria-label="Next Slide">
+          <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
         </button>
       </div>
 
       <div class="control-right">
-        <span class="slide-indicator" id="slide-indicator">01 / 01</span>
-        <button class="fullscreen-btn" onclick="toggleFullscreen()" title="Toggle Fullscreen">
+        <span class="lock-hint-pill" id="lock-hint-pill" aria-live="polite"></span>
+        <button class="speed-btn" id="speed-btn" onclick="cyclePlaybackSpeed()" data-tip="Playback Speed" aria-label="Playback Speed" style="display:none;">1x</button>
+        <button class="fullscreen-btn" id="mute-btn" onclick="toggleMute()" data-tip="Mute Audio" aria-label="Mute or Unmute Audio">
+          <svg id="vol-on-icon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+          <svg id="vol-off-icon" viewBox="0 0 24 24" style="display:none;"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+        </button>
+        <button class="fullscreen-btn" onclick="toggleFullscreen()" data-tip="Toggle Fullscreen" aria-label="Toggle Fullscreen">
           <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </button>
       </div>
@@ -2351,6 +2669,28 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     const videoData = __VIDEO_DATA_JSON__;
     const videoUrls = {};
     const imageData = __IMAGE_DATA_JSON__;
+    const playerSettings = __PLAYER_SETTINGS_JSON__;
+    const visitedSlidesSet = new Set();
+    let isPlayerMuted = false;
+    let playbackSpeed = 1;
+    const SPEED_STEPS = [1, 1.25, 1.5, 2];
+
+    function cyclePlaybackSpeed() {
+      const idx = SPEED_STEPS.indexOf(playbackSpeed);
+      playbackSpeed = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+      const btn = document.getElementById('speed-btn');
+      if (btn) btn.textContent = playbackSpeed + 'x';
+      activeAudioPlayers.forEach(entry => {
+        try { entry.audio.playbackRate = playbackSpeed; } catch (e) {}
+      });
+      const v = document.getElementById('slide-interactive-video');
+      if (v) { try { v.playbackRate = playbackSpeed; } catch (e) {} }
+    }
+
+    function replayCurrentSlide() {
+      stopAutoPlay();
+      goToSlide(currentSlide, false);
+    }
     const audioData = __AUDIO_DATA_JSON__;
     const activeAudioPlayers = [];
     const activeAudioTimers = [];
@@ -2375,10 +2715,23 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
     }
 
+    let _audioUnlockHooked = false;
+    function _unlockBlockedAudio() {
+      if (_audioUnlockHooked) return;
+      _audioUnlockHooked = true;
+      const resume = () => {
+        _audioUnlockHooked = false;
+        activeAudioPlayers.forEach(entry => {
+          if (entry && entry.audio && entry.audio.paused) {
+            entry.audio.play().catch(() => {});
+          }
+        });
+      };
+      document.addEventListener('pointerdown', resume, { once: true, capture: true });
+      document.addEventListener('keydown', resume, { once: true, capture: true });
+    }
+
     function playStepAudio(slideIdx, stepIdx) {
-      while (activeAudioTimers.length) {
-        clearTimeout(activeAudioTimers.pop());
-      }
       const meta = slideMeta[slideIdx];
       if (!meta || !Array.isArray(meta.audioCues) || !meta.audioCues.length) return;
       const stepCues = meta.audioCues.filter(cue => (cue.triggerStep === null || cue.triggerStep === undefined) && Number(cue.step) === Number(stepIdx));
@@ -2402,6 +2755,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
           try {
             const a = new Audio(src);
             a.loop = !!cue.loop;
+            a.muted = isPlayerMuted;
+            a.playbackRate = playbackSpeed;
             a.volume = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
             const cropSec = Number(cue.durationSec);
             const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
@@ -2421,13 +2776,13 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
               if (idx >= 0) activeAudioPlayers.splice(idx, 1);
             };
             a.addEventListener('ended', stopNow);
-            if (cropSec > 0) {
+            if (cropSec > 0 && !(cue.loop && cue.acrossSlides)) {
               entry.stopTimer = setTimeout(stopNow, Math.round(cropSec * 1000));
               a.addEventListener('timeupdate', () => { if (a.currentTime >= (trimIn + cropSec)) stopNow(); });
             }
             activeAudioPlayers.push(entry);
             const pr = a.play();
-            if (pr && pr.catch) pr.catch(() => {});
+            if (pr && pr.catch) pr.catch(() => { _unlockBlockedAudio(); });
           } catch (e) {}
         }, delay);
         activeAudioTimers.push(timer);
@@ -2455,6 +2810,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       try {
         const a = new Audio(src);
         a.loop = !!cue.loop;
+        a.muted = isPlayerMuted;
+        a.playbackRate = playbackSpeed;
         a.volume = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
         const cropSec = Number(cue.durationSec);
         const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
@@ -2621,7 +2978,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       if (!isAutoStepAt(meta, nextStepIdx)) return;
 
       const intervals = meta.stepIntervals || [];
-      const delay = (intervals[nextStepIdx] && intervals[nextStepIdx] > 0) ? intervals[nextStepIdx] : 250;
+      const rawDelay = (intervals[nextStepIdx] && intervals[nextStepIdx] > 0) ? intervals[nextStepIdx] : 250;
+      const delay = Math.max(80, Math.round(rawDelay / playbackSpeed));
       const token = autoStepToken;
       const slideAtSchedule = currentSlide;
       autoStepTimer = setTimeout(() => {
@@ -2646,29 +3004,227 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
     }
 
+    const completedInteractiveSlides = new Set();
+    const slideRevealedHistory = {};
+
+    function getRequiredTriggerSteps(slideIdx) {
+      const meta = slideMeta[slideIdx];
+      if (!meta || !meta.triggerMap) return [];
+      return Array.from(new Set(Object.values(meta.triggerMap)));
+    }
+
+    function isSlideGateRequired(slideIdx) {
+      const meta = slideMeta[slideIdx];
+      if (!meta || !getRequiredTriggerSteps(slideIdx).length) return false;
+      return meta.requireAllClicks !== false;
+    }
+
+    function getSlideInteractionStatus(slideIdx) {
+      const req = getRequiredTriggerSteps(slideIdx);
+      if (!req.length) return { required: 0, done: 0, complete: true, gated: false };
+      if (completedInteractiveSlides.has(slideIdx)) {
+        return { required: req.length, done: req.length, complete: true, gated: isSlideGateRequired(slideIdx) };
+      }
+      const rev = (slideIdx === currentSlide) ? revealed : (slideRevealedHistory[slideIdx] || []);
+      const done = req.filter(s => rev.indexOf(s) !== -1).length;
+      const complete = done >= req.length;
+      if (complete) completedInteractiveSlides.add(slideIdx);
+      return { required: req.length, done, complete, gated: isSlideGateRequired(slideIdx) };
+    }
+
+    function isSlideInteractionComplete(slideIdx) {
+      const st = getSlideInteractionStatus(slideIdx);
+      if (!st.gated) return true;
+      return st.complete;
+    }
+
+    function hasAnyInteractiveTriggers(slideIdx) {
+      return getRequiredTriggerSteps(slideIdx).length > 0;
+    }
+
+    function toggleMute() {
+      isPlayerMuted = !isPlayerMuted;
+      activeAudioPlayers.forEach(entry => {
+        if (entry && entry.audio) entry.audio.muted = isPlayerMuted;
+      });
+      const v = document.getElementById('slide-interactive-video');
+      if (v) v.muted = isPlayerMuted;
+      const onI = document.getElementById('vol-on-icon');
+      const offI = document.getElementById('vol-off-icon');
+      const btn = document.getElementById('mute-btn');
+      if (onI) onI.style.display = isPlayerMuted ? 'none' : 'block';
+      if (offI) offI.style.display = isPlayerMuted ? 'block' : 'none';
+      if (btn) btn.setAttribute('data-tip', isPlayerMuted ? 'Unmute Audio' : 'Mute Audio');
+    }
+
+    function showPlayerToast(msg) {
+      const el = document.getElementById('player-toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    function _extractSlideTitle(meta, idx) {
+      const html = (meta && meta.domHtml) || '';
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      const texts = Array.from(tmp.querySelectorAll('p, span, div'))
+        .map(n => (n.textContent || '').trim())
+        .filter(t => t.length >= 2 && t.length <= 70);
+      return texts[0] || `Slide ${idx + 1}`;
+    }
+
+    function renderTocDrawer() {
+      const list = document.getElementById('toc-list');
+      if (!list) return;
+      list.innerHTML = '';
+      slideMeta.forEach((m, idx) => {
+        const btn = document.createElement('button');
+        btn.className = 'toc-item' + (idx === currentSlide ? ' active' : '');
+        const visited = visitedSlidesSet.has(idx);
+        const title = _extractSlideTitle(m, idx);
+        btn.innerHTML = `<span class="toc-item-title">${padNum(idx + 1)} · ${title.replace(/</g, '&lt;')}</span>${visited ? '<span class="toc-check">✓</span>' : ''}`;
+        btn.onclick = () => {
+          const navMode = (playerSettings && playerSettings.navMode) || 'strict';
+          if (navMode === 'strict' && idx > currentSlide && !isSlideInteractionComplete(currentSlide)) {
+            showPlayerToast('Complete the interactive items on this slide first');
+            return;
+          }
+          stopAutoPlay();
+          goToSlide(idx, false);
+        };
+        list.appendChild(btn);
+      });
+    }
+
+    function toggleTocDrawer() {
+      const drawer = document.getElementById('toc-drawer');
+      if (!drawer) return;
+      drawer.classList.toggle('open');
+      if (drawer.classList.contains('open')) renderTocDrawer();
+      setTimeout(scaleDomStage, 20);
+    }
+
+    function updateNextButtonGate() {
+      const nextBtn = document.getElementById('next-btn');
+      if (!nextBtn) return;
+      const meta = slideMeta[currentSlide];
+      const linearLimit = meta ? linearLimitOf(meta) : 1;
+      const st = getSlideInteractionStatus(currentSlide);
+      const gated = st.gated && !st.complete && (currentStep >= linearLimit - 1);
+      nextBtn.classList.toggle('is-gated', gated);
+      nextBtn.setAttribute('aria-disabled', gated ? 'true' : 'false');
+      nextBtn.setAttribute('data-tip', gated
+        ? `Click all interactive items to continue (${st.done}/${st.required})`
+        : 'Next Step / Slide');
+      nextBtn.removeAttribute('title');
+      const lockPill = document.getElementById('lock-hint-pill');
+      if (lockPill) {
+        if (gated) {
+          lockPill.textContent = `Click all items (${st.done}/${st.required})`;
+          lockPill.classList.add('visible');
+        } else {
+          lockPill.textContent = '';
+          lockPill.classList.remove('visible');
+        }
+      }
+    }
+
+    let slideProgressRaf = null;
+    let slideProgressStartMs = 0;
+    let slideProgressBasePct = 0;
+
+    function _getSlideDurationMs(meta) {
+      if (meta && meta.studioDurationSec && meta.studioDurationSec > 0) {
+        return Math.round(meta.studioDurationSec * 1000);
+      }
+      return 3000;
+    }
+
+    function _setSlideProgressPct(pct) {
+      const fill = document.getElementById('module-progress-fill');
+      const clamped = Math.min(100, Math.max(0, pct));
+      if (fill) fill.style.width = clamped.toFixed(1) + '%';
+    }
+
+    let slideProgressToken = 0;
+
+    function stopSlideProgressLoop() {
+      slideProgressToken++;
+      if (slideProgressRaf) {
+        cancelAnimationFrame(slideProgressRaf);
+        slideProgressRaf = null;
+      }
+      const fill = document.getElementById('module-progress-fill');
+      if (fill && fill.style.width) {
+        const cur = parseFloat(fill.style.width);
+        if (!isNaN(cur)) slideProgressBasePct = cur;
+      }
+    }
+
+    function startSlideProgressLoop(resetToZero = false) {
+      stopSlideProgressLoop();
+      const token = slideProgressToken;
+      const meta = slideMeta[currentSlide];
+      const durMs = _getSlideDurationMs(meta);
+      if (resetToZero) slideProgressBasePct = 0;
+      slideProgressStartMs = performance.now();
+      const tick = () => {
+        if (token !== slideProgressToken) {
+          slideProgressRaf = null;
+          return;
+        }
+        const elapsedMs = (performance.now() - slideProgressStartMs) * (typeof playbackSpeed === 'number' ? playbackSpeed : 1);
+        const pct = Math.min(100, slideProgressBasePct + (elapsedMs / durMs) * 100);
+        _setSlideProgressPct(pct);
+        if (pct < 100 && token === slideProgressToken) {
+          slideProgressRaf = requestAnimationFrame(tick);
+        } else {
+          slideProgressRaf = null;
+        }
+      };
+      slideProgressRaf = requestAnimationFrame(tick);
+    }
+
+    function updateModuleProgressBar(resetToZero = false) {
+      if (resetToZero) {
+        slideProgressBasePct = 0;
+        _setSlideProgressPct(0);
+        return;
+      }
+      const meta = slideMeta[currentSlide];
+      const stepsCount = Math.max(1, linearLimitOf(meta));
+      if (currentStep >= stepsCount - 1) {
+        slideProgressBasePct = 100;
+        _setSlideProgressPct(100);
+        return;
+      }
+      const stTimes = meta && Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
+      const durSec = _getSlideDurationMs(meta) / 1000;
+      const pct = stTimes && durSec > 0
+        ? Math.min(100, (Number(stTimes[Math.min(currentStep, stTimes.length - 1)] || 0) / durSec) * 100)
+        : (stepsCount > 1 ? Math.min(100, (currentStep / (stepsCount - 1)) * 100) : 0);
+      slideProgressBasePct = pct;
+      _setSlideProgressPct(pct);
+    }
+
     function scheduleSlideAdvance() {
       cancelSlideAdvance();
-      if (!HONOR_SLIDE_AUTO_ADVANCE) return;
-      const meta = slideMeta[currentSlide];
-      if (!meta || !(meta.advanceAfterMs > 0)) return;
-      const slideAtSchedule = currentSlide;
-      slideAdvanceTimer = setTimeout(() => {
-        slideAdvanceTimer = null;
-        if (currentSlide !== slideAtSchedule || isAutoPlaying) return;
-        if (currentSlide + 1 < totalSlides) goToSlide(currentSlide + 1, false);
-      }, Math.max(meta.advanceAfterMs, 500));
+      // Standard SCORM behavior: auto-play within each slide, then stop at the end of the slide.
     }
 
     /* Stop continuous autoplay and reset play/pause button to ▶ */
     function stopAutoPlay() {
       if (!isAutoPlaying) return;
       isAutoPlaying = false;
+      stopSlideProgressLoop();
       const playIcon  = document.getElementById('play-icon');
       const pauseIcon = document.getElementById('pause-icon');
       if (playIcon)  playIcon.style.display  = 'block';
       if (pauseIcon) pauseIcon.style.display = 'none';
       if (playInterval) { clearTimeout(playInterval); playInterval = null; }
-      scheduleNextAutoStep();
     }
 
     function togglePlayPause() {
@@ -2681,18 +3237,22 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
       if (isAutoPlaying) {
         stopAutoPlay();
+      } else if (meta && currentStep >= linearLimitOf(meta) - 1 && slideProgressBasePct >= 99.5) {
+        replayCurrentSlide();
       } else {
         startContinuousAutoplay();
       }
     }
 
     function startContinuousAutoplay() {
+      const meta = slideMeta[currentSlide];
       clearAutoStepTimer();
       isAutoPlaying = true;
       const playIcon  = document.getElementById('play-icon');
       const pauseIcon = document.getElementById('pause-icon');
       if (playIcon)  playIcon.style.display  = 'none';
       if (pauseIcon) pauseIcon.style.display = 'block';
+      if (!slideProgressRaf) startSlideProgressLoop(currentStep === 0);
       playNextContinuousStep();
     }
 
@@ -2708,9 +3268,11 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         const nextStepIdx = currentStep + 1;
         const trigger = (meta.stepTriggers && meta.stepTriggers[nextStepIdx]) || 'auto';
         const defaultStepMs = trigger === 'auto' ? ((meta.stepIntervals && meta.stepIntervals[nextStepIdx]) || 650) : 2200;
-        const interval = stTimes
+        const rawInterval = stTimes
           ? Math.max(100, Math.round((Number(stTimes[nextStepIdx]) - Number(stTimes[currentStep])) * 1000))
           : ((meta.studioDurationSec && meta.studioDurationSec > 0) ? Math.max(400, Math.round(slideTotalMs / stepsCount)) : defaultStepMs);
+        const speed = (typeof playbackSpeed === 'number' && playbackSpeed > 0) ? playbackSpeed : 1;
+        const interval = Math.max(80, Math.round(rawInterval / speed));
         playInterval = setTimeout(() => {
           if (!isAutoPlaying) return;
           currentStep = nextStepIdx;
@@ -2718,23 +3280,28 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
           playNextContinuousStep();
         }, interval);
       } else {
-        const endWaitMs = stTimes
-          ? Math.max(200, Math.round(slideTotalMs - Number(stTimes[stepsCount - 1]) * 1000))
-          : ((meta.studioDurationSec && meta.studioDurationSec > 0) ? Math.max(500, Math.round(slideTotalMs / stepsCount)) : 3000);
-        playInterval = setTimeout(() => {
-          if (!isAutoPlaying) return;
-          if (currentSlide + 1 < totalSlides) {
-            goToSlide(currentSlide + 1, false);
-            playNextContinuousStep();
-          } else {
+        const fill = document.getElementById('module-progress-fill');
+        const curPct = (fill && fill.style.width) ? (parseFloat(fill.style.width) || 0) : 0;
+        const speed = (typeof playbackSpeed === 'number' && playbackSpeed > 0) ? playbackSpeed : 1;
+        const remainingMs = Math.max(0, Math.round(((100 - curPct) / 100) * slideTotalMs / speed));
+        if (remainingMs > 60) {
+          playInterval = setTimeout(() => {
+            if (!isAutoPlaying) return;
+            _setSlideProgressPct(100);
             stopAutoPlay();
-          }
-        }, endWaitMs);
+            updateNextButtonGate();
+          }, remainingMs);
+        } else {
+          _setSlideProgressPct(100);
+          stopAutoPlay();
+          updateNextButtonGate();
+        }
+        return;
       }
     }
 
-    function manualNext() { stopAutoPlay(); nextStep(); }
-    function manualPrev() { stopAutoPlay(); prevStep(); }
+    function manualNext() { nextSlideDirect(); }
+    function manualPrev() { prevSlideDirect(); }
 
     function getAssetUrl(val) {
       if (!val) return '';
@@ -2823,18 +3390,36 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     function goToSlide(index, startAtLastStep = false) {
       if (index < 0 || index >= totalSlides) return;
+      stopAutoPlay();
       clearAutoStepTimer();
       stopAllAudio(index);
+      if (typeof currentSlide === 'number' && currentSlide >= 0) {
+        slideRevealedHistory[currentSlide] = revealed.slice();
+      }
       
       const activeSlideVideo = document.getElementById('slide-interactive-video');
       if (activeSlideVideo) activeSlideVideo.pause();
 
       currentSlide = index;
+      visitedSlidesSet.add(index);
       const meta = slideMeta[currentSlide];
       const linearLimit = meta.linearStepsCount || meta.stepsCount;
       currentStep = startAtLastStep ? (linearLimit - 1) : 0;
 
       slideIndicator.textContent = `${padNum(currentSlide + 1)} / ${padNum(totalSlides)}`;
+      const titleEl = document.getElementById('slide-title-bar');
+      if (titleEl) {
+        const rawT = (meta && meta.title) ? meta.title.trim() : '';
+        titleEl.textContent = (rawT && !/^Slide\\s+\\d+$/i.test(rawT)) ? rawT : '';
+      }
+      const playPauseBtn = document.getElementById('play-pause-btn');
+      if (playPauseBtn) {
+        playPauseBtn.style.display = 'flex';
+      }
+      stopSlideProgressLoop();
+      updateModuleProgressBar(!startAtLastStep);
+      const drawerEl = document.getElementById('toc-drawer');
+      if (drawerEl && drawerEl.classList.contains('open')) renderTocDrawer();
 
       if (typeof reportScormProgress === 'function') {
         reportScormProgress(currentSlide, totalSlides);
@@ -2842,13 +3427,14 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
       preloadAroundSlide(currentSlide);
       cancelSlideAdvance();
-      revealed = [];
+      revealed = (slideRevealedHistory[currentSlide] || []).slice();
       renderOverlays(false);
       renderCurrentStep(false);
 
-      if (!startAtLastStep && !isAutoPlaying) {
-        scheduleNextAutoStep();
-        scheduleSlideAdvance();
+      if (!startAtLastStep) {
+        startContinuousAutoplay();
+      } else {
+        _setSlideProgressPct(100);
       }
     }
 
@@ -2868,6 +3454,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       v.playsInline = true;
       v.setAttribute('playsinline', '');
       v.preload = 'auto';
+      v.muted = isPlayerMuted;
+      v.playbackRate = playbackSpeed;
       v.style.cssText = `position: absolute; left: ${vLeft}%; top: ${vTop}%; width: ${vWidth}%; height: ${vHeight}%; object-fit: contain; background: #000; z-index: 20; pointer-events: auto;`;
 
       let previewState = 0; // 0 = none, 1 = seeking to preview frame, 2 = preview frame shown
@@ -2899,13 +3487,21 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     function scaleDomStage() {
       const stage = document.getElementById('slide-dom-stage');
-      if (!stage || !interBg) return;
+      const container = document.getElementById('interactive-slide-container');
+      const vp = container ? container.parentElement : null;
+      if (!stage || !container || !vp) return;
       const meta = slideMeta[currentSlide];
       const sw = (meta && meta.slideWidth) ? meta.slideWidth : 1280;
       const sh = (meta && meta.slideHeight) ? meta.slideHeight : 720;
-      const scale = Math.min(interBg.clientWidth / sw, interBg.clientHeight / sh);
+      const availW = Math.max(100, vp.clientWidth - 20);
+      const availH = Math.max(100, vp.clientHeight - 20);
+      const scale = Math.min(availW / sw, availH / sh);
+      container.style.width = Math.round(sw * scale) + 'px';
+      container.style.height = Math.round(sh * scale) + 'px';
       stage.style.width = sw + 'px';
       stage.style.height = sh + 'px';
+      stage.style.left = '0px';
+      stage.style.top = '0px';
       stage.style.transform = `scale(${scale})`;
     }
     window.addEventListener('resize', scaleDomStage);
@@ -3195,9 +3791,24 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
       const revLookup = {};
       Object.entries(meta.triggerMap || {}).forEach(([tid, stepIdx]) => { revLookup[stepIdx] = tid; });
+      const activeTrigStep = (typeof _activeTrigStep !== 'undefined') ? _activeTrigStep : null;
+      if (window._interDelayTimers) {
+        while (window._interDelayTimers.length) clearTimeout(window._interDelayTimers.pop());
+      } else {
+        window._interDelayTimers = [];
+      }
+      const delayedEffs = [];
       revealed.forEach(stepIdx => {
         const tid = revLookup[stepIdx];
-        (interEffects[tid] || []).forEach(e => applyEff(e, true));
+        const isCur = (activeTrigStep !== null) ? (Number(stepIdx) === Number(activeTrigStep)) : false;
+        (interEffects[tid] || []).forEach(e => {
+          const effDelay = Number(e[9]) || 0;
+          if (isCur && effDelay > 0) {
+            delayedEffs.push({ e, effDelay });
+          } else {
+            applyEff(e, isCur);
+          }
+        });
       });
 
       const runTarget = (targetEl, nowHidden, animSpec) => {
@@ -3256,6 +3867,24 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
           el.style.transform = `translate(${(off[0] * sw).toFixed(1)}px, ${(off[1] * sh).toFixed(1)}px)`;
         }
       });
+
+      if (delayedEffs.length) {
+        delayedEffs.forEach(({ e, effDelay }) => {
+          const tId = setTimeout(() => {
+            const sid = String(e[0]);
+            const kind = e[2] || 'entr';
+            const preset = e[4] || 'fade';
+            const dur = Math.max(150, Number(e[5]) || 400);
+            const ops = e[6] || [];
+            const iter = e[8];
+            const spec = { kf: PRESET_KEYFRAME_MAP[preset] ?? (kind === 'exit' ? 'pptFadeOut' : kind === 'emph' ? 'pptPulse' : 'pptFadeIn'), dur, ops, iter };
+            stage.querySelectorAll(`.ppt-slide-layer [data-shape-id="${sid}"]`).forEach(el => {
+              runTarget(el, kind === 'exit', spec);
+            });
+          }, effDelay);
+          window._interDelayTimers.push(tId);
+        });
+      }
     }
 
     const GL_SHADERS = {
@@ -3806,6 +4435,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
 
       buildHotspots();
+      updateNextButtonGate();
       playStepAudio(currentSlide, currentStep);
     }
 
@@ -3924,15 +4554,32 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       });
     }
 
+    let _activeTrigStep = null;
     function revealTrigger(stepIdx) {
       const meta = slideMeta[currentSlide];
       if (!meta) return false;
       if (!(stepIdx >= linearLimitOf(meta) && stepIdx < meta.stepsCount)) return false;
       clearAutoStepTimer();
       cancelSlideAdvance();
-      if (revealed.indexOf(stepIdx) === -1) revealed.push(stepIdx);
+      const idx = revealed.indexOf(stepIdx);
+      if (idx !== -1) {
+        revealed.splice(idx, 1);
+        _activeTrigStep = null;
+        applyNativeDomAnimations(meta, false);
+        const stEl = document.getElementById('slide-dom-stage');
+        if (stEl) void stEl.offsetWidth;
+      }
+      revealed.push(stepIdx);
+      slideRevealedHistory[currentSlide] = revealed.slice();
+      if (typeof saveScormSuspendData === 'function') saveScormSuspendData();
+      _activeTrigStep = stepIdx;
       applyNativeDomAnimations(meta, true);
+      _activeTrigStep = null;
       buildHotspots();
+      updateNextButtonGate();
+      if (currentSlide === totalSlides - 1 && isSlideInteractionComplete(currentSlide) && typeof reportScormProgress === 'function') {
+        reportScormProgress(currentSlide, totalSlides);
+      }
       playTriggerAudio(currentSlide, stepIdx);
       if (!isAutoPlaying) scheduleNextAutoStep();
       return true;
@@ -3967,6 +4614,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
           scheduleNextAutoStep();
         }
       } else {
+        if (!isSlideInteractionComplete(currentSlide)) {
+          updateNextButtonGate();
+          return;
+        }
         goToSlide(currentSlide + 1, false);
       }
     }
@@ -3995,6 +4646,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function nextSlideDirect() {
+      if (!isSlideInteractionComplete(currentSlide)) {
+        updateNextButtonGate();
+        return;
+      }
       clearAutoStepTimer();
       goToSlide(currentSlide + 1, false);
     }
@@ -4011,20 +4666,51 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         if (slideVideo) {
           if (slideVideo.paused) slideVideo.play(); else slideVideo.pause();
         }
-      } else {
-        manualNext();
+      } else if (meta && currentStep < linearLimitOf(meta) - 1) {
+        stopAutoPlay();
+        nextStep();
       }
     }
 
     window.onload = function() {
       initVideoBlobUrls();
-      const startSlide = (typeof getScormBookmarkIndex === 'function') ? getScormBookmarkIndex() : 0;
-      goToSlide(startSlide);
-      
-      interBg.addEventListener('click', (e) => {
-        if (e.target.tagName.toLowerCase() === 'video' || e.target.tagName.toLowerCase() === 'button' || e.target.tagName.toLowerCase() === 'a' || e.target.closest('a')) return;
-        triggerAdvance();
-      });
+      if (playerSettings) {
+        const tocBtn = document.getElementById('toc-btn');
+        const speedBtn = document.getElementById('speed-btn');
+        if (tocBtn && playerSettings.showMenu === false) tocBtn.style.display = 'none';
+        if (speedBtn && playerSettings.showSpeed) speedBtn.style.display = 'inline-flex';
+      }
+      const resumeMode = (playerSettings && playerSettings.resumeMode) || 'always';
+      const savedSlide = (resumeMode === 'restart') ? 0 : ((typeof getScormBookmarkIndex === 'function') ? getScormBookmarkIndex() : 0);
+      if (resumeMode === 'prompt' && savedSlide > 0) {
+        goToSlide(0);
+        stopAutoPlay();
+        const ov = document.createElement('div');
+        ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.72);display:flex;align-items:center;justify-content:center;padding:16px;';
+        ov.innerHTML = `<div style="background:#1e293b;color:#f8fafc;border:1px solid rgba(255,255,255,0.14);border-radius:12px;padding:20px 24px;max-width:360px;width:100%;box-shadow:0 16px 40px rgba(0,0,0,0.45);font-family:inherit;text-align:center;">
+          <div style="font-size:15px;font-weight:700;margin-bottom:6px;">Resume Course?</div>
+          <div style="font-size:13px;color:#cbd5e1;margin-bottom:16px;">You left off at Slide ${savedSlide + 1} of ${totalSlides}.</div>
+          <div style="display:flex;gap:10px;justify-content:center;">
+            <button type="button" id="scorm-resume-no" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:#e2e8f0;font-size:13px;cursor:pointer;">Start Over</button>
+            <button type="button" id="scorm-resume-yes" style="padding:8px 16px;border-radius:8px;border:none;background:#f59e0b;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer;">Resume</button>
+          </div>
+        </div>`;
+        document.body.appendChild(ov);
+        document.getElementById('scorm-resume-yes').onclick = () => {
+          ov.remove();
+          goToSlide(savedSlide);
+          showPlayerToast(`Resumed at Slide ${savedSlide + 1} / ${totalSlides}`);
+        };
+        document.getElementById('scorm-resume-no').onclick = () => {
+          ov.remove();
+          goToSlide(0);
+        };
+      } else {
+        goToSlide(savedSlide);
+        if (savedSlide > 0) {
+          showPlayerToast(`Resumed at Slide ${savedSlide + 1} / ${totalSlides}`);
+        }
+      }
 
       document.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'Enter') {
@@ -4039,6 +4725,11 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         } else if (e.key === 'PageUp') {
           e.preventDefault();
           prevSlideDirect();
+        } else if (e.key === 'Escape') {
+          const dr = document.getElementById('toc-drawer');
+          if (dr && dr.classList.contains('open')) toggleTocDrawer();
+        } else if (e.key === 'm' || e.key === 'M') {
+          toggleMute();
         }
       });
     };
@@ -4052,6 +4743,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     html_content = html_content.replace("__VIDEO_DATA_JSON__", js_safe_json(clean_videos))
     html_content = html_content.replace("__IMAGE_DATA_JSON__", js_safe_json(image_data_obj))
     html_content = html_content.replace("__AUDIO_DATA_JSON__", js_safe_json(audio_data_obj))
+    html_content = html_content.replace("__PLAYER_SETTINGS_JSON__", js_safe_json(player_settings))
 
     return html_content
 
@@ -4188,9 +4880,86 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
     var scormInitialized = false;
     var scormFinished = false;
     var scormCompleted = false;
+    var scormSessionStartMs = Date.now();
+    var scormVisitedSlides = new Set();
 
     function is2004() {
       return typeof getSCORMVersion === 'function' && getSCORMVersion() === "2004";
+    }
+
+    function _formatScormSessionTime(ms, use2004) {
+      var totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+      var h = Math.floor(totalSec / 3600);
+      var m = Math.floor((totalSec % 3600) / 60);
+      var s = totalSec % 60;
+      if (use2004) return "PT" + h + "H" + m + "M" + s + "S";
+      var pad = function(n) { return (n < 10 ? "0" : "") + n; };
+      return pad(Math.min(9999, h)) + ":" + pad(m) + ":" + pad(s);
+    }
+
+    function _restoreScormSuspendData() {
+      if (!scormInitialized) return;
+      try {
+        var raw = doLMSGetValue("cmi.suspend_data");
+        if (!raw) return;
+        if (raw.charAt(0) === "{") {
+          var parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.v)) {
+            parsed.v.forEach(function(idx) {
+              var n = Number(idx);
+              scormVisitedSlides.add(n);
+              if (typeof visitedSlidesSet !== "undefined") visitedSlidesSet.add(n);
+            });
+          }
+          if (parsed && parsed.r && typeof parsed.r === "object" && typeof slideRevealedHistory === "object") {
+            Object.keys(parsed.r).forEach(function(k) {
+              if (Array.isArray(parsed.r[k])) {
+                slideRevealedHistory[k] = parsed.r[k].slice();
+                if (typeof getSlideInteractionStatus === "function") getSlideInteractionStatus(Number(k));
+              }
+            });
+          }
+          return;
+        }
+        raw.split(";").forEach(function(part) {
+          if (part.indexOf("v=") === 0) {
+            part.slice(2).split(",").forEach(function(s) {
+              if (s !== "") {
+                var n = Number(s);
+                if (!isNaN(n)) {
+                  scormVisitedSlides.add(n);
+                  if (typeof visitedSlidesSet !== "undefined") visitedSlidesSet.add(n);
+                }
+              }
+            });
+          } else if (part.indexOf("r=") === 0 && typeof slideRevealedHistory === "object") {
+            part.slice(2).split("|").forEach(function(entry) {
+              var kv = entry.split(":");
+              if (kv.length === 2 && kv[1]) {
+                slideRevealedHistory[kv[0]] = kv[1].split(".").map(Number).filter(function(x) { return !isNaN(x); });
+                if (typeof getSlideInteractionStatus === "function") getSlideInteractionStatus(Number(kv[0]));
+              }
+            });
+          }
+        });
+      } catch(e) {}
+    }
+
+    function saveScormSuspendData() {
+      if (!scormInitialized || scormFinished) return;
+      try {
+        var revObj = (typeof slideRevealedHistory === "object") ? slideRevealedHistory : {};
+        var vPart = "v=" + Array.from(scormVisitedSlides).sort(function(a, b) { return a - b; }).join(",");
+        var rParts = [];
+        Object.keys(revObj).forEach(function(k) {
+          if (Array.isArray(revObj[k]) && revObj[k].length) {
+            rParts.push(k + ":" + revObj[k].join("."));
+          }
+        });
+        var payload = rParts.length ? (vPart + ";r=" + rParts.join("|")) : vPart;
+        if (payload.length > 3950) payload = vPart;
+        doLMSSetValue("cmi.suspend_data", payload);
+      } catch(e) {}
     }
 
     function getScormBookmarkIndex() {
@@ -4211,18 +4980,26 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
           var res = doLMSInitialize();
           if (res === "true" || res === true) {
             scormInitialized = true;
+            scormSessionStartMs = Date.now();
             try {
               if (is2004()) {
                 var cur = doLMSGetValue("cmi.completion_status");
                 if (cur !== "completed") {
                   doLMSSetValue("cmi.completion_status", "incomplete");
+                  doLMSSetValue("cmi.exit", "suspend");
                 } else {
                   scormCompleted = true;
                 }
-                doLMSSetValue("cmi.exit", "suspend");
               } else {
-                doLMSSetValue("cmi.core.lesson_status", "incomplete");
+                var cur12 = doLMSGetValue("cmi.core.lesson_status");
+                if (cur12 === "completed" || cur12 === "passed") {
+                  scormCompleted = true;
+                } else {
+                  doLMSSetValue("cmi.core.lesson_status", "incomplete");
+                  doLMSSetValue("cmi.core.exit", "suspend");
+                }
               }
+              _restoreScormSuspendData();
               doLMSCommit();
             } catch(e) {}
           }
@@ -4232,33 +5009,49 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
       }
     }
 
+    function _isCourseCompleteForSlide(slideIndex, totalSlides) {
+      var interactionOk = (typeof isSlideInteractionComplete !== 'function' || isSlideInteractionComplete(slideIndex));
+      if (!interactionOk) return false;
+      return scormVisitedSlides.size >= totalSlides;
+    }
+
     function reportScormProgress(slideIndex, totalSlides) {
       if (!scormInitialized || scormFinished) return;
       try {
-        var pct = Math.min(100, Math.max(0, Math.round(((slideIndex + 1) / totalSlides) * 100)));
+        scormVisitedSlides.add(Number(slideIndex));
+        var progressRatio = Math.min(1, Math.max(0, scormVisitedSlides.size / Math.max(1, totalSlides)));
+        var pct = Math.min(100, Math.max(0, Math.round(progressRatio * 100)));
+        var shouldReportScore = !!(typeof playerSettings === "object" && playerSettings && playerSettings.reportScore);
+        var doneCourse = _isCourseCompleteForSlide(slideIndex, totalSlides);
         if (is2004()) {
-          var scaled = (pct / 100).toFixed(4);
           doLMSSetValue("cmi.location", String(slideIndex + 1));
-          doLMSSetValue("cmi.score.raw", pct.toString());
-          doLMSSetValue("cmi.score.min", "0");
-          doLMSSetValue("cmi.score.max", "100");
-          doLMSSetValue("cmi.score.scaled", scaled);
-          if (slideIndex + 1 >= totalSlides) {
+          doLMSSetValue("cmi.progress_measure", progressRatio.toFixed(4));
+          if (shouldReportScore) {
+            doLMSSetValue("cmi.score.raw", pct.toString());
+            doLMSSetValue("cmi.score.min", "0");
+            doLMSSetValue("cmi.score.max", "100");
+            doLMSSetValue("cmi.score.scaled", progressRatio.toFixed(4));
+          }
+          if (doneCourse) {
             scormCompleted = true;
             doLMSSetValue("cmi.completion_status", "completed");
-            doLMSSetValue("cmi.success_status", "passed");
+            if (shouldReportScore) doLMSSetValue("cmi.success_status", "passed");
             doLMSSetValue("cmi.exit", "normal");
           }
         } else {
           doLMSSetValue("cmi.core.lesson_location", String(slideIndex + 1));
-          doLMSSetValue("cmi.core.score.raw", pct.toString());
-          doLMSSetValue("cmi.core.score.min", "0");
-          doLMSSetValue("cmi.core.score.max", "100");
-          if (slideIndex + 1 >= totalSlides) {
+          if (shouldReportScore) {
+            doLMSSetValue("cmi.core.score.raw", pct.toString());
+            doLMSSetValue("cmi.core.score.min", "0");
+            doLMSSetValue("cmi.core.score.max", "100");
+          }
+          if (doneCourse) {
             scormCompleted = true;
             doLMSSetValue("cmi.core.lesson_status", "completed");
+            doLMSSetValue("cmi.core.exit", "");
           }
         }
+        saveScormSuspendData();
         doLMSCommit();
       } catch(e) {
         console.warn("[SCORM] progress error:", e);
@@ -4269,16 +5062,28 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
       if (!scormInitialized || scormFinished) return;
       scormFinished = true;
       try {
+        var elapsed = Date.now() - scormSessionStartMs;
+        saveScormSuspendData();
         if (is2004()) {
+          doLMSSetValue("cmi.session_time", _formatScormSessionTime(elapsed, true));
           if (scormCompleted) {
             doLMSSetValue("cmi.completion_status", "completed");
-            doLMSSetValue("cmi.success_status", "passed");
+            if (typeof playerSettings === "object" && playerSettings && playerSettings.reportScore) {
+              doLMSSetValue("cmi.success_status", "passed");
+            }
             doLMSSetValue("cmi.exit", "normal");
           } else {
             doLMSSetValue("cmi.exit", "suspend");
           }
         } else {
-          doLMSSetValue("cmi.core.lesson_status", "completed");
+          doLMSSetValue("cmi.core.session_time", _formatScormSessionTime(elapsed, false));
+          if (scormCompleted) {
+            doLMSSetValue("cmi.core.lesson_status", "completed");
+            doLMSSetValue("cmi.core.exit", "");
+          } else {
+            doLMSSetValue("cmi.core.lesson_status", "incomplete");
+            doLMSSetValue("cmi.core.exit", "suspend");
+          }
         }
         doLMSCommit();
         doLMSFinish();
@@ -4292,6 +5097,7 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
     } else {
       window.addEventListener('load', initScorm);
     }
+    window.addEventListener('pagehide', finishScorm);
     window.addEventListener('beforeunload', finishScorm);
     window.addEventListener('unload', finishScorm);
   </script>
@@ -4327,15 +5133,32 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
         files_xml_lines = "\n".join([f'      <file href="{f}"/>' for f in file_entries])
 
         if scorm_version == "2004":
+            schema_dirs = [
+                os.path.join(ENGINE_DIR, "schemas", "2004"),
+                os.path.join(ENGINE_DIR, "schemas"),
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "schemas", "2004"),
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "schemas"),
+            ]
+            has_2004_xsds = False
+            xsd_2004 = ["imscp_v1p1.xsd", "adlcp_v1p3.xsd", "adlseq_v1p3.xsd", "adlnav_v1p3.xsd", "imsss_v1p0.xsd"]
+            active_2004_dir = next((d for d in schema_dirs if os.path.exists(d) and all(os.path.exists(os.path.join(d, x)) for x in xsd_2004)), None)
+            if active_2004_dir:
+                has_2004_xsds = True
+                for xsd in xsd_2004:
+                    zf.write(os.path.join(active_2004_dir, xsd), xsd)
+                    file_entries.append(xsd)
+                files_xml_lines = "\n".join([f'      <file href="{f}"/>' for f in file_entries])
+            schema_loc_attr = (
+                '\n          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+                '\n          xsi:schemaLocation="http://www.imsglobal.org/xsd/imscp_v1p1 imscp_v1p1.xsd http://www.adlnet.org/xsd/adlcp_v1p3 adlcp_v1p3.xsd http://www.adlnet.org/xsd/adlseq_v1p3 adlseq_v1p3.xsd http://www.adlnet.org/xsd/adlnav_v1p3 adlnav_v1p3.xsd http://www.imsglobal.org/xsd/imsss imsss_v1p0.xsd"'
+            ) if has_2004_xsds else ""
             manifest_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="manifest_{safe_id}" version="1.0"
           xmlns="http://www.imsglobal.org/xsd/imscp_v1p1"
           xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
           xmlns:adlseq="http://www.adlnet.org/xsd/adlseq_v1p3"
           xmlns:adlnav="http://www.adlnet.org/xsd/adlnav_v1p3"
-          xmlns:imsss="http://www.imsglobal.org/xsd/imsss"
-          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-          xsi:schemaLocation="http://www.imsglobal.org/xsd/imscp_v1p1 imscp_v1p1.xsd http://www.adlnet.org/xsd/adlcp_v1p3 adlcp_v1p3.xsd http://www.adlnet.org/xsd/adlseq_v1p3 adlseq_v1p3.xsd http://www.adlnet.org/xsd/adlnav_v1p3 adlnav_v1p3.xsd http://www.imsglobal.org/xsd/imsss imsss_v1p0.xsd">
+          xmlns:imsss="http://www.imsglobal.org/xsd/imsss"{schema_loc_attr}>
   <metadata>
     <schema>ADL SCORM</schema>
     <schemaversion>2004 4th Edition</schemaversion>
@@ -4345,13 +5168,6 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
       <title>{clean_title}</title>
       <item identifier="item_1" identifierref="res_1">
         <title>{clean_title}</title>
-        <imsss:sequencing>
-          <imsss:objectives>
-            <imsss:primaryObjective objectiveID="PRIMARYOBJ" satisfiedByMeasure="true">
-              <imsss:minNormalizedMeasure>0.8</imsss:minNormalizedMeasure>
-            </imsss:primaryObjective>
-          </imsss:objectives>
-        </imsss:sequencing>
       </item>
     </organization>
   </organizations>
@@ -4378,7 +5194,6 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
       <title>{clean_title}</title>
       <item identifier="item_1" identifierref="res_1">
         <title>{clean_title}</title>
-        <adlcp:masteryscore>80</adlcp:masteryscore>
       </item>
     </organization>
   </organizations>
@@ -4432,18 +5247,55 @@ def convert_b2b_pptx(pptx_file_path, output_dir=None, status_callback=None):
     from pptx import Presentation as _PptxPres
     slide_w_px, slide_h_px, slides_html_list, image_data_obj = render_pptx_to_native_dom(pptx_file_path)
 
-    # Extract readable labels for interactive click-to-reveal trigger shapes
+    # Extract readable labels for interactive click-to-reveal trigger shapes (including grouped/overlapping text)
     _prs_labels = _PptxPres(pptx_file_path)
     _shape_labels_by_slide = []
-    for _s in _prs_labels.slides:
-        _lbls = {}
-        for _sh in _s.shapes:
+    _shape_texts_by_slide = []
+    _shape_boxes_by_slide = []
+
+    def _collect_shape_info(shapes_iter, texts_out, boxes_out, names_out):
+        for _sh in shapes_iter:
             try:
-                _txt = (_sh.text or "").strip().splitlines()[0][:40] if _sh.has_text_frame and _sh.text.strip() else _sh.name
-                _lbls[str(_sh.shape_id)] = _txt or f"Item {_sh.shape_id}"
+                sid = str(_sh.shape_id)
+                names_out[sid] = getattr(_sh, "name", "") or ""
+                txt = ""
+                if getattr(_sh, "has_text_frame", False) and (_sh.text or "").strip():
+                    txt = " ".join(ln.strip() for ln in _sh.text.strip().splitlines() if ln.strip())[:48]
+                if txt:
+                    texts_out[sid] = txt
+                l = getattr(_sh, "left", None)
+                t = getattr(_sh, "top", None)
+                w = getattr(_sh, "width", None)
+                h = getattr(_sh, "height", None)
+                if None not in (l, t, w, h):
+                    boxes_out[sid] = (l, t, l + w, t + h)
+                if hasattr(_sh, "shapes"):
+                    _collect_shape_info(_sh.shapes, texts_out, boxes_out, names_out)
             except Exception:
                 pass
+
+    for _s in _prs_labels.slides:
+        _texts, _boxes, _names = {}, {}, {}
+        _collect_shape_info(_s.shapes, _texts, _boxes, _names)
+        _lbls = {}
+        for sid, nm in _names.items():
+            if sid in _texts:
+                _lbls[sid] = _texts[sid]
+            elif sid in _boxes:
+                bl, bt, br, bb = _boxes[sid]
+                cx, cy = (bl + br) / 2, (bt + bb) / 2
+                # Find any overlapping text shape whose center lies inside this hitbox (e.g. transparent overlay)
+                hit_txt = next(
+                    (t for osid, t in _texts.items()
+                     if osid in _boxes and _boxes[osid][0] <= cx <= _boxes[osid][2] and _boxes[osid][1] <= cy <= _boxes[osid][3]),
+                    None,
+                )
+                _lbls[sid] = hit_txt or nm or f"Item {sid}"
+            else:
+                _lbls[sid] = nm or f"Item {sid}"
         _shape_labels_by_slide.append(_lbls)
+        _shape_texts_by_slide.append(_texts)
+        _shape_boxes_by_slide.append(_boxes)
 
     log("Building slide metadata models...")
     slide_meta_list = []
@@ -4454,7 +5306,19 @@ def convert_b2b_pptx(pptx_file_path, output_dir=None, status_callback=None):
 
         _trig_map = s_anim.get('trigger_map', {})
         _lbl_src = _shape_labels_by_slide[idx] if idx < len(_shape_labels_by_slide) else {}
-        _trig_labels = {tid: _lbl_src.get(str(tid), f"Item {tid}") for tid in _trig_map}
+        _txt_src = _shape_texts_by_slide[idx] if idx < len(_shape_texts_by_slide) else {}
+        _inter_eff = s_anim.get('interactive_effects', {}) or {}
+        _trig_labels = {}
+        for tid in _trig_map:
+            lbl = _lbl_src.get(str(tid), f"Item {tid}")
+            if str(tid) not in _txt_src:
+                # If trigger hitbox had no overlapping text, fallback to first text-bearing target it reveals
+                for eff in _inter_eff.get(str(tid), []):
+                    t_txt = _txt_src.get(str(eff[0]))
+                    if t_txt:
+                        lbl = t_txt
+                        break
+            _trig_labels[tid] = lbl
 
         slide_meta_list.append({
             "index": idx,

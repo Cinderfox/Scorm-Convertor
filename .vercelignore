@@ -2,7 +2,7 @@
 venv/
 __pycache__/
 *.py[cod]
-html_output/
+output/
 uploads/
 temp_*/
 build/

@@ -343,6 +343,7 @@ def _render_paragraphs_html(tx_body_elem, theme, part, slide_rId_to_idx, default
 
         has_bullet = False
         bullet_char = ""
+        bullet_col = None
         if p_pr is not None:
             if p_pr.find("a:buChar", NS) is not None:
                 has_bullet = True
@@ -350,8 +351,12 @@ def _render_paragraphs_html(tx_body_elem, theme, part, slide_rId_to_idx, default
             elif p_pr.find("a:buAutoNum", NS) is not None:
                 has_bullet = True
                 bullet_char = "•"
+            bu_clr_el = p_pr.find("a:buClr", NS)
+            if bu_clr_el is not None:
+                bullet_col = _resolve_color_elem(bu_clr_el, theme)
 
         runs_html = []
+        first_run_col = None
         for child in p_el:
             tag = child.tag.split("}")[-1]
             if tag in ("r", "fld"):
@@ -381,12 +386,16 @@ def _render_paragraphs_html(tx_body_elem, theme, part, slide_rId_to_idx, default
                     solid = r_pr.find("a:solidFill", NS)
                     col = _resolve_color_elem(solid, theme) if solid is not None else def_col
                     if col:
+                        if first_run_col is None:
+                            first_run_col = col
                         styles.append(f"color:{col}")
                 else:
                     styles.append(f"font-size:{def_sz_pt * font_scale * 1.3333:.2f}px")
                     if def_bold:
                         styles.append("font-weight:700")
                     if def_col:
+                        if first_run_col is None:
+                            first_run_col = def_col
                         styles.append(f"color:{def_col}")
 
                 h_attrs = _extract_hyperlink_attrs(r_pr, part, slide_rId_to_idx)
@@ -404,7 +413,9 @@ def _render_paragraphs_html(tx_body_elem, theme, part, slide_rId_to_idx, default
             end_sz = (int(end_rpr.attrib["sz"]) / 100.0) if (end_rpr is not None and "sz" in end_rpr.attrib) else def_sz_pt
             runs_html.append(f'<span style="font-size:{end_sz * font_scale * 1.3333:.2f}px;">&nbsp;</span>')
 
-        bullet_span = f'<span style="margin-right:6px;">{html.escape(bullet_char)}</span>' if has_bullet else ""
+        resolved_bu_col = bullet_col or first_run_col or def_col
+        bu_style = f"margin-right:6px;{f'color:{resolved_bu_col};' if resolved_bu_col else ''}"
+        bullet_span = f'<span style="{bu_style}">{html.escape(bullet_char)}</span>' if has_bullet else ""
         p_style = f"text-align:{algn};margin:{mt} 0 {mb} 0;padding-left:{pad_left}px;line-height:{line_h};word-wrap:break-word;overflow-wrap:break-word;"
         out.append(f'<p style="{p_style}">{bullet_span}{"".join(runs_html)}</p>')
     return "".join(out)
@@ -604,11 +615,16 @@ def _render_shape_recursive(shape, theme, part, slide_rId_to_idx, image_data_obj
                 stroke_w = max(1, round(int(ln.attrib.get("w", "12700")) / EMU_PER_PX))
                 solid = ln.find("a:solidFill", NS)
                 stroke_col = _resolve_color_elem(solid, theme) or stroke_col
+        xfrm_ln = sp_pr.find("a:xfrm", NS) if sp_pr is not None else None
+        fl_h = xfrm_ln is not None and xfrm_ln.attrib.get("flipH") == "1"
+        fl_v = xfrm_ln is not None and xfrm_ln.attrib.get("flipV") == "1"
+        x1, x2 = (width_px, 0) if fl_h else (0, width_px)
+        y1, y2 = (height_px, 0) if fl_v else (0, height_px)
         svg_w = max(2, width_px)
         svg_h = max(2, height_px)
         return (
             f'<svg class="ppt-shape" data-shape-id="{shape.shape_id}" style="position:absolute;left:{left_px}px;top:{top_px}px;width:{svg_w}px;height:{svg_h}px;overflow:visible;">'
-            f'<line x1="0" y1="0" x2="{width_px}" y2="{height_px}" stroke="{stroke_col}" stroke-width="{stroke_w}" />'
+            f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke_col}" stroke-width="{stroke_w}" />'
             f'</svg>'
         )
 
@@ -667,6 +683,14 @@ def _render_shape_recursive(shape, theme, part, slide_rId_to_idx, image_data_obj
         if blip_img_key else ""
     )
     nowrap_css = "white-space:nowrap;" if (body_pr is not None and body_pr.attrib.get("wrap") == "none") else ""
+    cust_geom = sp_pr.find("a:custGeom", NS) if (sp_pr is not None and not prst) else None
+    cust_svg_tag = ""
+    if cust_geom is not None:
+        cust_svg_tag = _render_custgeom_svg(cust_geom, sp_pr, fill_css, line_css, theme, shape.width, shape.height)
+        if cust_svg_tag:
+            bg_css = "background:transparent;"
+            bd_css = ""
+
     div_style = (
         f"position:absolute;left:{left_px}px;top:{top_px}px;width:{width_px}px;height:{height_px}px;z-index:{z_idx};"
         f"box-sizing:border-box;display:flex;flex-direction:column;justify-content:{v_justify};"
@@ -674,7 +698,99 @@ def _render_shape_recursive(shape, theme, part, slide_rId_to_idx, image_data_obj
         f"{bg_css}{bd_css}{shadow_css}{radius_css}{clip_css}{rot_css}{nowrap_css}{cursor_css}"
     )
     s_name = html.escape(getattr(shape, "name", "") or "", quote=True)
-    return f'<div class="ppt-shape"{h_attrs} data-shape-id="{shape.shape_id}" data-shape-name="{s_name}" style="{div_style}">{blip_tag}<div style="position:relative;z-index:1;">{inner_html}</div></div>'
+    return f'<div class="ppt-shape"{h_attrs} data-shape-id="{shape.shape_id}" data-shape-name="{s_name}" style="{div_style}">{cust_svg_tag}{blip_tag}<div style="position:relative;z-index:1;">{inner_html}</div></div>'
+
+
+def _render_custgeom_svg(cust_geom, sp_pr, fill_css, line_css, theme, shape_w_emu, shape_h_emu):
+    """Convert OpenXML <a:custGeom><a:pathLst> vector paths into an inline SVG overlay."""
+    import math
+    path_lst = cust_geom.find("a:pathLst", NS)
+    if path_lst is None:
+        return ""
+    paths = path_lst.findall("a:path", NS)
+    if not paths:
+        return ""
+
+    svg_fill = fill_css if (fill_css and not fill_css.startswith("linear-gradient")) else "none"
+    if svg_fill == "transparent":
+        svg_fill = "none"
+    svg_stroke = "none"
+    svg_sw = 0
+    if sp_pr is not None:
+        ln = sp_pr.find("a:ln", NS)
+        if ln is not None and ln.find("a:noFill", NS) is None:
+            solid = ln.find("a:solidFill", NS)
+            col = _resolve_color_elem(solid, theme) if solid is not None else None
+            if col:
+                svg_stroke = col
+                svg_sw = max(1.0, round(int(ln.attrib.get("w", "12700")) / EMU_PER_PX, 2))
+
+    vb_w = 1
+    vb_h = 1
+    svg_paths = []
+    for p_el in paths:
+        pw = int(p_el.attrib.get("w") or max(1, int(shape_w_emu or 1)))
+        ph = int(p_el.attrib.get("h") or max(1, int(shape_h_emu or 1)))
+        vb_w = max(vb_w, pw)
+        vb_h = max(vb_h, ph)
+        cmds = []
+        cur_x, cur_y = 0.0, 0.0
+        for child in p_el:
+            tag = child.tag.split("}")[-1]
+            if tag == "moveTo":
+                pt = child.find("a:pt", NS)
+                if pt is not None:
+                    cur_x, cur_y = float(pt.attrib.get("x", 0)), float(pt.attrib.get("y", 0))
+                    cmds.append(f"M{cur_x:g} {cur_y:g}")
+            elif tag == "lnTo":
+                pt = child.find("a:pt", NS)
+                if pt is not None:
+                    cur_x, cur_y = float(pt.attrib.get("x", 0)), float(pt.attrib.get("y", 0))
+                    cmds.append(f"L{cur_x:g} {cur_y:g}")
+            elif tag == "cubicBezTo":
+                pts = child.findall("a:pt", NS)
+                if len(pts) == 3:
+                    coords = []
+                    for pt in pts:
+                        coords.append(f"{float(pt.attrib.get('x', 0)):g} {float(pt.attrib.get('y', 0)):g}")
+                    cur_x, cur_y = float(pts[2].attrib.get("x", 0)), float(pts[2].attrib.get("y", 0))
+                    cmds.append("C" + " ".join(coords))
+            elif tag == "quadBezTo":
+                pts = child.findall("a:pt", NS)
+                if len(pts) == 2:
+                    c1 = f"{float(pts[0].attrib.get('x', 0)):g} {float(pts[0].attrib.get('y', 0)):g}"
+                    cur_x, cur_y = float(pts[1].attrib.get("x", 0)), float(pts[1].attrib.get("y", 0))
+                    cmds.append(f"Q{c1} {cur_x:g} {cur_y:g}")
+            elif tag == "arcTo":
+                rx = float(child.attrib.get("wR", 0))
+                ry = float(child.attrib.get("hR", 0))
+                st_ang = float(child.attrib.get("stAng", 0)) / 60000.0
+                sw_ang = float(child.attrib.get("swAng", 0)) / 60000.0
+                if rx > 0 and ry > 0:
+                    st_rad = math.radians(st_ang)
+                    en_rad = math.radians(st_ang + sw_ang)
+                    cx = cur_x - rx * math.cos(st_rad)
+                    cy = cur_y - ry * math.sin(st_rad)
+                    cur_x = cx + rx * math.cos(en_rad)
+                    cur_y = cy + ry * math.sin(en_rad)
+                    large = 1 if abs(sw_ang) > 180.0 else 0
+                    sweep = 1 if sw_ang >= 0 else 0
+                    cmds.append(f"A{rx:g} {ry:g} 0 {large} {sweep} {cur_x:g} {cur_y:g}")
+            elif tag == "close":
+                cmds.append("Z")
+        if cmds:
+            p_fill = "none" if p_el.attrib.get("fill") == "none" else svg_fill
+            p_stroke = "none" if p_el.attrib.get("stroke") == "0" else svg_stroke
+            svg_paths.append(
+                f'<path d="{" ".join(cmds)}" fill="{p_fill}" stroke="{p_stroke}" stroke-width="{svg_sw}" vector-effect="non-scaling-stroke" />'
+            )
+    if not svg_paths:
+        return ""
+    return (
+        f'<svg viewBox="0 0 {vb_w} {vb_h}" preserveAspectRatio="none" '
+        f'style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;">'
+        f'{"".join(svg_paths)}</svg>'
+    )
 
 
 def _extract_blip_img_key(blip_fill_el, part, image_data_obj, img_counter):

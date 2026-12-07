@@ -1,5 +1,6 @@
 # PowerPoint to HTML & SCORM 2004 Studio - Web Server (Single Source of Truth: b2b_converter/engine.py)
 import base64
+import io
 import json
 import os
 import subprocess
@@ -34,42 +35,252 @@ app = Flask(__name__, static_folder=PUBLIC_DIR, static_url_path='')
 
 PORT = int(os.environ.get("PORT", 8095))
 if os.environ.get("VERCEL"):
-    OUTPUT_DIR = os.path.join(tempfile.gettempdir(), "html_output")
+    OUTPUT_DIR = os.path.join(tempfile.gettempdir(), "output")
 else:
-    OUTPUT_DIR = os.path.join(RUNTIME_DIR, "html_output")
+    OUTPUT_DIR = os.path.join(RUNTIME_DIR, "output")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 STATE_FILE = os.path.join(OUTPUT_DIR, "studio_state.json")
+MEDIA_STORE_FILE = os.path.join(OUTPUT_DIR, "media_store.json")
+PROJECTS_DIR = os.path.join(OUTPUT_DIR, "projects")
+PROJECTS_INDEX_FILE = os.path.join(OUTPUT_DIR, "projects_index.json")
+
+DEFAULT_PLAYER_SETTINGS = {
+    "playbackMode": "autoplay",
+    "navMode": "strict",
+    "resumeMode": "always",
+    "reportScore": False,
+    "showMute": True,
+    "showMenu": True,
+    "showSpeed": False,
+    "playerTheme": "light",
+}
 
 active_presentation = {
+    "project_id": "default",
     "name": "presentation",
     "html": None,
-    "html_path": None,
-    "scorm_path": None,
     "slide_meta_list": [],
     "media": {},
     "audio_data": {},
+    "player_settings": dict(DEFAULT_PLAYER_SETTINGS),
     "dirty": False,
 }
+
+
+def _cleanup_redundant_outputs():
+    """Keep studio_state.json as the single source of truth in OUTPUT_DIR."""
+    try:
+        for fname in os.listdir(OUTPUT_DIR):
+            if fname.lower().endswith((".html", ".zip")):
+                try:
+                    os.remove(os.path.join(OUTPUT_DIR, fname))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _slugify_project_id(name):
+    import re
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "project")).strip("_")[:32] or "project"
+    return f"{slug}_{int(time.time() * 1000) % 1000000}"
+
+
+def _project_paths(project_id):
+    pdir = os.path.join(PROJECTS_DIR, str(project_id or "default"))
+    return (
+        pdir,
+        os.path.join(pdir, "studio_state.json"),
+        os.path.join(pdir, "assets"),
+        os.path.join(pdir, "media_store.json"),
+    )
+
+
+_MIME_EXT_MAP = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/ogg": "ogg",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+}
+
+
+def _decode_data_uri(uri):
+    if not isinstance(uri, str) or not uri.startswith("data:") or ";base64," not in uri:
+        return None, None
+    header, b64_data = uri.split(";base64,", 1)
+    mime = header[5:].split(";")[0].strip().lower() or "application/octet-stream"
+    try:
+        return mime, base64.b64decode(b64_data)
+    except Exception:
+        return None, None
+
+
+def _write_assets_dir(assets_dir, media, audio_data):
+    import re
+    import shutil
+    if os.path.exists(assets_dir):
+        shutil.rmtree(assets_dir, ignore_errors=True)
+    os.makedirs(assets_dir, exist_ok=True)
+    index = {"images": {}, "video": {}, "audio": {}}
+
+    def _save_item(bucket, prefix, idx_num, key, uri):
+        mime, raw = _decode_data_uri(uri)
+        if raw is None:
+            return
+        ext = _MIME_EXT_MAP.get(mime, "bin")
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(key))[:36].strip("_") or "item"
+        fname = f"{prefix}_{idx_num}_{safe_key}.{ext}"
+        with open(os.path.join(assets_dir, fname), "wb") as bf:
+            bf.write(raw)
+        index[bucket][key] = {"file": fname, "mime": mime}
+
+    if isinstance(media, dict):
+        imgs = media.get("__images__")
+        if isinstance(imgs, dict):
+            for i, (k, v) in enumerate(imgs.items()):
+                _save_item("images", "img", i, k, v)
+        for i, (k, v) in enumerate(media.items()):
+            if k == "__images__":
+                continue
+            _save_item("video", "vid", i, k, v)
+
+    if isinstance(audio_data, dict):
+        for i, (k, v) in enumerate(audio_data.items()):
+            _save_item("audio", "aud", i, k, v)
+
+    with open(os.path.join(assets_dir, "assets_index.json"), "w", encoding="utf-8") as af:
+        json.dump(index, af, separators=(",", ":"))
+
+
+def _read_assets_dir(assets_dir):
+    idx_path = os.path.join(assets_dir, "assets_index.json")
+    if not os.path.exists(idx_path):
+        return {}, {}
+    with open(idx_path, "r", encoding="utf-8") as af:
+        index = json.load(af)
+    media = {}
+    audio_data = {}
+    images = {}
+    for k, meta in (index.get("images") or {}).items():
+        fpath = os.path.join(assets_dir, meta["file"])
+        if os.path.exists(fpath):
+            with open(fpath, "rb") as bf:
+                images[k] = f"data:{meta['mime']};base64,{base64.b64encode(bf.read()).decode('ascii')}"
+    if images:
+        media["__images__"] = images
+    for k, meta in (index.get("video") or {}).items():
+        fpath = os.path.join(assets_dir, meta["file"])
+        if os.path.exists(fpath):
+            with open(fpath, "rb") as bf:
+                media[k] = f"data:{meta['mime']};base64,{base64.b64encode(bf.read()).decode('ascii')}"
+    for k, meta in (index.get("audio") or {}).items():
+        fpath = os.path.join(assets_dir, meta["file"])
+        if os.path.exists(fpath):
+            with open(fpath, "rb") as bf:
+                audio_data[k] = f"data:{meta['mime']};base64,{base64.b64encode(bf.read()).decode('ascii')}"
+    return media, audio_data
+
+
+def _load_projects_index():
+    os.makedirs(PROJECTS_DIR, exist_ok=True)
+    if os.path.exists(PROJECTS_INDEX_FILE):
+        try:
+            with open(PROJECTS_INDEX_FILE, "r", encoding="utf-8") as f:
+                idx = json.load(f)
+            if isinstance(idx, dict) and isinstance(idx.get("projects"), list):
+                return idx
+        except Exception:
+            pass
+    idx = {"active_id": "default", "projects": []}
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            pdir, pstate, passets, _ = _project_paths("default")
+            os.makedirs(pdir, exist_ok=True)
+            with open(pstate, "w", encoding="utf-8") as sf:
+                json.dump(saved, sf, separators=(",", ":"))
+            if os.path.exists(MEDIA_STORE_FILE):
+                with open(MEDIA_STORE_FILE, "r", encoding="utf-8") as mf:
+                    ms = json.load(mf)
+                _write_assets_dir(passets, ms.get("media", {}), ms.get("audio_data", {}))
+            idx["projects"].append({
+                "id": "default",
+                "name": saved.get("name", "presentation"),
+                "slideCount": len(saved.get("slide_meta_list", [])),
+                "updatedAt": int(time.time()),
+            })
+            _save_projects_index(idx)
+        except Exception:
+            pass
+    return idx
+
+
+def _save_projects_index(idx):
+    try:
+        os.makedirs(PROJECTS_DIR, exist_ok=True)
+        with open(PROJECTS_INDEX_FILE, "w", encoding="utf-8") as f:
+            json.dump(idx, f, separators=(",", ":"))
+    except Exception as e:
+        log_error(f"Could not save projects index: {e}")
 
 
 def _load_persisted_state():
     if active_presentation.get("slide_meta_list"):
         return
-    if not os.path.exists(STATE_FILE):
+    idx = _load_projects_index()
+    active_id = idx.get("active_id") or "default"
+    _, pstate, passets, legacy_pmedia = _project_paths(active_id)
+    state_path = pstate if os.path.exists(pstate) else STATE_FILE
+    if not os.path.exists(state_path):
         return
     try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
+        with open(state_path, "r", encoding="utf-8") as f:
             saved = json.load(f)
+        active_presentation["project_id"] = active_id
         active_presentation["name"] = saved.get("name", "presentation")
         active_presentation["slide_meta_list"] = saved.get("slide_meta_list", [])
-        active_presentation["media"] = saved.get("media", {})
-        active_presentation["audio_data"] = saved.get("audio_data", {})
-        active_presentation["html_path"] = saved.get("html_path")
-        active_presentation["scorm_path"] = saved.get("scorm_path")
-        if active_presentation["html_path"] and os.path.exists(active_presentation["html_path"]):
-            with open(active_presentation["html_path"], "r", encoding="utf-8") as hf:
-                active_presentation["html"] = hf.read()
+        if os.path.exists(os.path.join(passets, "assets_index.json")):
+            media, audio_data = _read_assets_dir(passets)
+            active_presentation["media"] = media
+            active_presentation["audio_data"] = audio_data
+        elif os.path.exists(legacy_pmedia):
+            with open(legacy_pmedia, "r", encoding="utf-8") as mf:
+                ms = json.load(mf)
+            active_presentation["media"] = ms.get("media", {})
+            active_presentation["audio_data"] = ms.get("audio_data", {})
+            _write_assets_dir(passets, active_presentation["media"], active_presentation["audio_data"])
+            try:
+                os.remove(legacy_pmedia)
+            except OSError:
+                pass
+        elif os.path.exists(MEDIA_STORE_FILE):
+            with open(MEDIA_STORE_FILE, "r", encoding="utf-8") as mf:
+                ms = json.load(mf)
+            active_presentation["media"] = ms.get("media", {})
+            active_presentation["audio_data"] = ms.get("audio_data", {})
+            _write_assets_dir(passets, active_presentation["media"], active_presentation["audio_data"])
+            try:
+                os.remove(MEDIA_STORE_FILE)
+            except OSError:
+                pass
+        else:
+            active_presentation["media"] = saved.get("media", {})
+            active_presentation["audio_data"] = saved.get("audio_data", {})
+        ps = saved.get("player_settings") or {}
+        active_presentation["player_settings"] = {**DEFAULT_PLAYER_SETTINGS, **ps}
+        active_presentation["dirty"] = True
     except Exception as e:
         log_error(f"Could not restore studio state: {e}")
 
@@ -86,19 +297,47 @@ def log_error(msg):
     print(f"[ERROR] {msg}", flush=True)
 
 
-def _save_studio_state():
-    """Persist current studio state quickly without rebuilding HTML/SCORM ZIP."""
-    active_presentation["dirty"] = True
+def _save_studio_state(dirty=True, save_media=False):
+    """Persist lightweight studio_state.json; write real binary assets into projects/<id>/assets/ only when save_media=True."""
+    active_presentation["dirty"] = dirty
+    pid = active_presentation.get("project_id") or "default"
+    state_payload = {
+        "name": active_presentation["name"],
+        "slide_meta_list": active_presentation["slide_meta_list"],
+        "player_settings": active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
+    }
     try:
         with open(STATE_FILE, "w", encoding="utf-8") as sf:
-            json.dump({
+            json.dump(state_payload, sf, separators=(",", ":"))
+
+        pdir, pstate, passets, legacy_pmedia = _project_paths(pid)
+        os.makedirs(pdir, exist_ok=True)
+        with open(pstate, "w", encoding="utf-8") as psf:
+            json.dump(state_payload, psf, separators=(",", ":"))
+
+        if save_media or not os.path.exists(os.path.join(passets, "assets_index.json")):
+            _write_assets_dir(passets, active_presentation.get("media", {}), active_presentation.get("audio_data", {}))
+            for stale in (MEDIA_STORE_FILE, legacy_pmedia):
+                if os.path.exists(stale):
+                    try:
+                        os.remove(stale)
+                    except OSError:
+                        pass
+
+        if active_presentation.get("slide_meta_list"):
+            idx = _load_projects_index()
+            idx["active_id"] = pid
+            entry = {
+                "id": pid,
                 "name": active_presentation["name"],
-                "slide_meta_list": active_presentation["slide_meta_list"],
-                "media": active_presentation["media"],
-                "audio_data": active_presentation["audio_data"],
-                "html_path": active_presentation.get("html_path"),
-                "scorm_path": active_presentation.get("scorm_path"),
-            }, sf, separators=(",", ":"))
+                "slideCount": len(active_presentation["slide_meta_list"]),
+                "totalDurationSec": round(sum(float(s.get("studioDurationSec") or 5.0) for s in active_presentation["slide_meta_list"]), 1),
+                "updatedAt": int(time.time()),
+            }
+            existing = [p for p in idx.get("projects", []) if p.get("id") != pid and str(p.get("name", "")).strip().lower() != str(active_presentation["name"]).strip().lower()]
+            existing.insert(0, entry)
+            idx["projects"] = existing
+            _save_projects_index(idx)
     except Exception as e:
         log_error(f"Could not save studio state: {e}")
 
@@ -111,55 +350,29 @@ def _ensure_outputs_fresh():
 
 
 def _rebuild_outputs():
-    """Regenerate standalone HTML and SCORM 2004 ZIP from current slide_meta_list + audio_data."""
+    """Regenerate standalone HTML in memory from current slide_meta_list + audio_data."""
     pptx_name = active_presentation["name"]
-    slide_meta_list = active_presentation["slide_meta_list"]
+    all_slides = active_presentation["slide_meta_list"]
     media = active_presentation["media"]
     audio_data = active_presentation["audio_data"]
 
     html_content = generate_b2b_html(
         pptx_name,
-        slide_meta_list,
+        all_slides,
         video_data_obj=media,
         audio_data_obj=audio_data,
+        player_settings=active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
     )
-    output_html_path = os.path.join(OUTPUT_DIR, f"{pptx_name}.html")
-    with open(output_html_path, "w", encoding="utf-8") as f:
-        f.write(html_content)
-
-    scorm_zip_path = os.path.join(OUTPUT_DIR, f"{pptx_name}_SCORM2004.zip")
-    build_b2b_scorm_zip_package(
-        pptx_name,
-        html_content,
-        scorm_zip_path,
-        slide_meta_list=slide_meta_list,
-        video_data_obj=media,
-        audio_data_obj=audio_data,
-    )
-
     active_presentation["html"] = html_content
-    active_presentation["html_path"] = output_html_path
-    active_presentation["scorm_path"] = scorm_zip_path
-
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as sf:
-            json.dump({
-                "name": pptx_name,
-                "slide_meta_list": slide_meta_list,
-                "media": media,
-                "audio_data": audio_data,
-                "html_path": output_html_path,
-                "scorm_path": scorm_zip_path,
-            }, sf)
-    except Exception as e:
-        log_error(f"Could not save studio state: {e}")
+    active_presentation["dirty"] = False
 
 
 @app.route('/', methods=['GET'])
 @app.route('/index.html', methods=['GET'])
+@app.route('/dashboard.html', methods=['GET'])
 @app.route('/converter.html', methods=['GET'])
 def serve_index():
-    return send_from_directory(PUBLIC_DIR, 'converter.html')
+    return send_from_directory(PUBLIC_DIR, 'dashboard.html')
 
 
 @app.route('/studio', methods=['GET'])
@@ -193,6 +406,7 @@ def api_update_check():
         has_update = bool(latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION) and (dl_url or not getattr(sys, "frozen", False)))
         return jsonify({
             "supported": True,
+            "desktop": bool(getattr(sys, "frozen", False) or os.environ.get("SCORM_DESKTOP") == "1"),
             "frozen": bool(getattr(sys, "frozen", False)),
             "current": APP_VERSION,
             "latest": latest or APP_VERSION,
@@ -201,7 +415,28 @@ def api_update_check():
             "releaseUrl": data.get("html_url"),
         })
     except Exception as e:
-        return jsonify({"supported": True, "current": APP_VERSION, "hasUpdate": False, "error": str(e)})
+        return jsonify({
+            "supported": True,
+            "desktop": bool(getattr(sys, "frozen", False) or os.environ.get("SCORM_DESKTOP") == "1"),
+            "current": APP_VERSION,
+            "hasUpdate": False,
+            "error": str(e),
+        })
+
+
+def _shutdown_for_update():
+    """Close pywebview windows cleanly so PyInstaller _MEI temp dir can be removed."""
+    try:
+        import webview
+        for w in list(getattr(webview, "windows", []) or []):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    time.sleep(0.4)
+    os._exit(0)
 
 
 @app.route('/api/update/apply', methods=['POST'])
@@ -235,17 +470,39 @@ def api_update_apply():
                 out_f.write(chunk)
 
         cur_exe = sys.executable
+        pid = os.getpid()
         bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
         with open(bat_path, "w", encoding="utf-8") as bf:
             bf.write(
                 "@echo off\r\n"
-                "timeout /t 2 /nobreak >nul\r\n"
-                f'move /Y "{new_exe}" "{cur_exe}"\r\n'
+                "setlocal\r\n"
+                f"set PID={pid}\r\n"
+                "set /a TRIES=0\r\n"
+                ":wait_exit\r\n"
+                'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+                "if not errorlevel 1 (\r\n"
+                "  set /a TRIES+=1\r\n"
+                "  if %TRIES% LSS 20 (\r\n"
+                "    timeout /t 1 /nobreak >nul\r\n"
+                "    goto wait_exit\r\n"
+                "  )\r\n"
+                ")\r\n"
+                "timeout /t 1 /nobreak >nul\r\n"
+                "set /a MTRIES=0\r\n"
+                ":do_move\r\n"
+                f'move /Y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
+                "if errorlevel 1 (\r\n"
+                "  set /a MTRIES+=1\r\n"
+                "  if %MTRIES% LSS 10 (\r\n"
+                "    timeout /t 1 /nobreak >nul\r\n"
+                "    goto do_move\r\n"
+                "  )\r\n"
+                ")\r\n"
                 f'start "" "{cur_exe}"\r\n'
                 'del "%~f0"\r\n'
             )
         subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=0x08000000, close_fds=True)
-        threading.Timer(0.6, lambda: os._exit(0)).start()
+        threading.Timer(0.4, _shutdown_for_update).start()
         return jsonify({"status": "updating", "mode": "exe"})
     except Exception as e:
         return Response(f"Update failed: {e}", status=500)
@@ -268,9 +525,9 @@ def handle_upload():
             with open(temp_pptx_file, 'wb') as tf:
                 tf.write(file_bytes)
 
-            output_html_path, slide_meta_list, media = convert_b2b_pptx(
+            _output_html_path, slide_meta_list, media = convert_b2b_pptx(
                 temp_pptx_file,
-                output_dir=OUTPUT_DIR,
+                output_dir=tmp_dir,
                 status_callback=log_info,
             )
 
@@ -295,13 +552,17 @@ def handle_upload():
             s.setdefault("studioDurationSec", dur)
             s.setdefault("stepTimes", [round((i / sc) * dur, 2) for i in range(sc)])
 
+        idx_existing = _load_projects_index()
+        match_proj = next((p for p in idx_existing.get("projects", []) if str(p.get("name", "")).strip().lower() == str(pptx_name).strip().lower()), None)
+        active_presentation["project_id"] = match_proj["id"] if match_proj else _slugify_project_id(pptx_name)
         active_presentation["name"] = pptx_name
         active_presentation["slide_meta_list"] = slide_meta_list
         active_presentation["media"] = media or {}
         active_presentation["audio_data"] = {}
-        active_presentation["html_path"] = output_html_path
+        active_presentation["html"] = None
 
-        _rebuild_outputs()
+        _cleanup_redundant_outputs()
+        _save_studio_state(dirty=True, save_media=True)
 
         return jsonify({
             "status": "success",
@@ -349,14 +610,295 @@ def api_studio_state():
             "interactiveEffects": s.get("interactiveEffects", {}),
             "triggerMap": s.get("triggerMap", {}),
             "triggerLabels": s.get("triggerLabels", {}),
+            "requireAllClicks": s.get("requireAllClicks"),
+            "isQuiz": bool(s.get("isQuiz", False)),
+            "correctTriggers": s.get("correctTriggers", []),
             "transition": s.get("transition", {"type": "none", "dur": 600}),
         })
     return jsonify({
         "hasDeck": bool(slides_summary),
+        "projectId": active_presentation.get("project_id", "default"),
         "name": active_presentation.get("name", "presentation"),
         "slides": slides_summary,
         "imageData": images_map,
+        "playerSettings": active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
     })
+
+
+@app.route('/api/studio/settings', methods=['PATCH'])
+def api_studio_update_settings():
+    _load_persisted_state()
+    payload = request.get_json(silent=True) or {}
+    ps = dict(active_presentation.get("player_settings") or DEFAULT_PLAYER_SETTINGS)
+    if payload.get("playbackMode") in ("autoplay", "selfpaced"):
+        ps["playbackMode"] = payload["playbackMode"]
+    if payload.get("navMode") in ("strict", "free"):
+        ps["navMode"] = payload["navMode"]
+    if payload.get("resumeMode") in ("always", "prompt", "restart"):
+        ps["resumeMode"] = payload["resumeMode"]
+    if "reportScore" in payload:
+        ps["reportScore"] = bool(payload["reportScore"])
+    if "showMute" in payload:
+        ps["showMute"] = bool(payload["showMute"])
+    if "showMenu" in payload:
+        ps["showMenu"] = bool(payload["showMenu"])
+    if "showSpeed" in payload:
+        ps["showSpeed"] = bool(payload["showSpeed"])
+    if payload.get("playerTheme") in ("dark", "light"):
+        ps["playerTheme"] = payload["playerTheme"]
+    active_presentation["player_settings"] = ps
+    _save_studio_state()
+    return jsonify({"status": "success", "playerSettings": ps})
+
+
+@app.route('/api/studio/projects', methods=['GET'])
+def api_studio_list_projects():
+    _load_persisted_state()
+    idx = _load_projects_index()
+    seen = set()
+    deduped = []
+    for p in idx.get("projects", []):
+        pid = str(p.get("id") or "")
+        _, pstate, _, _ = _project_paths(pid)
+        in_mem = (pid == active_presentation.get("project_id") and bool(active_presentation.get("slide_meta_list")))
+        if not in_mem and not os.path.exists(pstate):
+            continue
+        key = str(p.get("name") or pid).strip().lower()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        deduped.append(p)
+    if len(deduped) != len(idx.get("projects", [])):
+        idx["projects"] = deduped
+        if deduped and idx.get("active_id") not in {p.get("id") for p in deduped}:
+            idx["active_id"] = deduped[0]["id"]
+        _save_projects_index(idx)
+    return jsonify({
+        "activeId": idx.get("active_id") or active_presentation.get("project_id", "default"),
+        "projects": deduped,
+    })
+
+
+@app.route('/api/studio/projects/<project_id>/thumb', methods=['GET'])
+def api_studio_project_thumb(project_id):
+    import re
+    _, pstate, passets, legacy_pmedia = _project_paths(project_id)
+    if not os.path.exists(pstate):
+        return Response("Project not found.", status=404)
+    try:
+        with open(pstate, "r", encoding="utf-8") as sf:
+            saved = json.load(sf)
+        slides = saved.get("slide_meta_list") or []
+        if not slides:
+            return jsonify({"domHtml": "", "images": {}})
+        s0 = slides[0]
+        dom_html = s0.get("domHtml") or ""
+        needed_keys = set(re.findall(r'data-img-key="([^"]+)"', dom_html))
+        images = {}
+        if needed_keys:
+            if os.path.exists(os.path.join(passets, "assets_index.json")):
+                with open(os.path.join(passets, "assets_index.json"), "r", encoding="utf-8") as af:
+                    aidx = json.load(af)
+                for k in needed_keys:
+                    meta = (aidx.get("images") or {}).get(k)
+                    if meta:
+                        fpath = os.path.join(passets, meta["file"])
+                        if os.path.exists(fpath):
+                            with open(fpath, "rb") as bf:
+                                images[k] = f"data:{meta['mime']};base64,{base64.b64encode(bf.read()).decode('ascii')}"
+            elif os.path.exists(legacy_pmedia):
+                with open(legacy_pmedia, "r", encoding="utf-8") as mf:
+                    ms = json.load(mf)
+                all_imgs = (ms.get("media") or {}).get("__images__") or {}
+                for k in needed_keys:
+                    if k in all_imgs:
+                        images[k] = all_imgs[k]
+        return jsonify({
+            "domHtml": dom_html,
+            "slideWidth": int(s0.get("slideWidth") or 1280),
+            "slideHeight": int(s0.get("slideHeight") or 720),
+            "images": images,
+        })
+    except Exception as e:
+        return Response(str(e), status=500)
+
+
+@app.route('/api/studio/projects/switch', methods=['POST'])
+def api_studio_switch_project():
+    payload = request.get_json(silent=True) or {}
+    pid = str(payload.get("projectId") or "").strip()
+    if not pid:
+        return Response("Missing projectId.", status=400)
+    _, pstate, passets, legacy_pmedia = _project_paths(pid)
+    if not os.path.exists(pstate):
+        return Response("Project not found.", status=404)
+    try:
+        with open(pstate, "r", encoding="utf-8") as sf:
+            saved = json.load(sf)
+        if os.path.exists(os.path.join(passets, "assets_index.json")):
+            media, audio_data = _read_assets_dir(passets)
+        elif os.path.exists(legacy_pmedia):
+            with open(legacy_pmedia, "r", encoding="utf-8") as mf:
+                ms = json.load(mf)
+            media = ms.get("media", {})
+            audio_data = ms.get("audio_data", {})
+        else:
+            media = saved.get("media", {})
+            audio_data = saved.get("audio_data", {})
+        active_presentation["project_id"] = pid
+        active_presentation["name"] = saved.get("name", "presentation")
+        active_presentation["slide_meta_list"] = saved.get("slide_meta_list", [])
+        active_presentation["media"] = media
+        active_presentation["audio_data"] = audio_data
+        ps = saved.get("player_settings") or {}
+        active_presentation["player_settings"] = {**DEFAULT_PLAYER_SETTINGS, **ps}
+        active_presentation["html"] = None
+        _save_studio_state(dirty=True, save_media=True)
+        return jsonify({"status": "success", "projectId": pid, "name": active_presentation["name"]})
+    except Exception as e:
+        return Response(f"Failed to switch project: {e}", status=500)
+
+
+@app.route('/api/studio/projects/rename', methods=['POST'])
+def api_studio_rename_project():
+    payload = request.get_json(silent=True) or {}
+    pid = str(payload.get("projectId") or active_presentation.get("project_id") or "").strip()
+    new_name = str(payload.get("name") or "").strip()[:80]
+    if not pid or not new_name:
+        return Response("Missing projectId or name.", status=400)
+    if pid == active_presentation.get("project_id"):
+        active_presentation["name"] = new_name
+        _save_studio_state(dirty=True, save_media=False)
+    else:
+        _, pstate, _, _ = _project_paths(pid)
+        if not os.path.exists(pstate):
+            return Response("Project not found.", status=404)
+        with open(pstate, "r", encoding="utf-8") as sf:
+            saved = json.load(sf)
+        saved["name"] = new_name
+        with open(pstate, "w", encoding="utf-8") as sf:
+            json.dump(saved, sf, separators=(",", ":"))
+        idx = _load_projects_index()
+        for p in idx.get("projects", []):
+            if p.get("id") == pid:
+                p["name"] = new_name
+        _save_projects_index(idx)
+    return jsonify({"status": "success", "projectId": pid, "name": new_name})
+
+
+@app.route('/api/studio/projects/<project_id>', methods=['DELETE'])
+def api_studio_delete_project(project_id):
+    import shutil
+    idx = _load_projects_index()
+    projects = [p for p in idx.get("projects", []) if p.get("id") != project_id]
+    pdir, _, _, _ = _project_paths(project_id)
+    if os.path.exists(pdir):
+        shutil.rmtree(pdir, ignore_errors=True)
+    idx["projects"] = projects
+    if idx.get("active_id") == project_id:
+        idx["active_id"] = projects[0]["id"] if projects else "default"
+    _save_projects_index(idx)
+    if active_presentation.get("project_id") == project_id:
+        active_presentation["slide_meta_list"] = []
+        active_presentation["media"] = {}
+        active_presentation["audio_data"] = {}
+        active_presentation["html"] = None
+        if projects:
+            _, pstate, passets, legacy_pmedia = _project_paths(projects[0]["id"])
+            if os.path.exists(pstate):
+                with open(pstate, "r", encoding="utf-8") as sf:
+                    saved = json.load(sf)
+                if os.path.exists(os.path.join(passets, "assets_index.json")):
+                    media, audio_data = _read_assets_dir(passets)
+                elif os.path.exists(legacy_pmedia):
+                    ms = json.load(open(legacy_pmedia, "r", encoding="utf-8"))
+                    media, audio_data = ms.get("media", {}), ms.get("audio_data", {})
+                else:
+                    media, audio_data = {}, {}
+                active_presentation["project_id"] = projects[0]["id"]
+                active_presentation["name"] = saved.get("name", "presentation")
+                active_presentation["slide_meta_list"] = saved.get("slide_meta_list", [])
+                active_presentation["media"] = media
+                active_presentation["audio_data"] = audio_data
+                active_presentation["player_settings"] = {**DEFAULT_PLAYER_SETTINGS, **(saved.get("player_settings") or {})}
+                _save_studio_state(dirty=True, save_media=True)
+    return jsonify({"status": "success", "projects": projects, "activeId": idx.get("active_id")})
+
+
+@app.route('/api/studio/project/export', methods=['GET'])
+def api_studio_export_project():
+    import zipfile
+    _load_persisted_state()
+    if not active_presentation.get("slide_meta_list"):
+        return Response("No active project to export.", status=404)
+    _save_studio_state(dirty=active_presentation.get("dirty", True), save_media=True)
+    pid = active_presentation.get("project_id") or "default"
+    _, pstate, passets, _ = _project_paths(pid)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(pstate):
+            zf.write(pstate, "studio_state.json")
+        elif os.path.exists(STATE_FILE):
+            zf.write(STATE_FILE, "studio_state.json")
+        if os.path.exists(passets):
+            for fname in os.listdir(passets):
+                fpath = os.path.join(passets, fname)
+                if os.path.isfile(fpath):
+                    zf.write(fpath, f"assets/{fname}")
+    buf.seek(0)
+    proj_name = active_presentation.get("name") or "project"
+    return send_file(buf, mimetype="application/octet-stream", as_attachment=True, download_name=f"{proj_name}.scormproj")
+
+
+@app.route('/api/studio/project/import', methods=['POST'])
+def api_studio_import_project():
+    import zipfile
+    f = request.files.get("file")
+    if not f:
+        return Response("No .scormproj file uploaded.", status=400)
+    try:
+        with zipfile.ZipFile(io.BytesIO(f.read()), "r") as zf:
+            names = zf.namelist()
+            state_member = next((n for n in names if n == "studio_state.json" or n.endswith("/studio_state.json")), None)
+            if not state_member:
+                if any(n == "imsmanifest.xml" or n.endswith("/imsmanifest.xml") for n in names):
+                    return Response(
+                        "This is an exported SCORM LMS package (imsmanifest.xml), not a Studio project file. Use 'Save Project' inside Studio's Inspector to export a .scormproj file.",
+                        status=400,
+                    )
+                return Response("Invalid .scormproj archive (missing studio_state.json).", status=400)
+            prefix = state_member[:-len("studio_state.json")]
+            state_data = json.loads(zf.read(state_member).decode("utf-8"))
+            proj_name = state_data.get("name", "presentation")
+            new_pid = _slugify_project_id(proj_name)
+            pdir, _, passets, _ = _project_paths(new_pid)
+            assets_idx_member = prefix + "assets/assets_index.json"
+            media_store_member = prefix + "media_store.json"
+            if assets_idx_member in names:
+                os.makedirs(passets, exist_ok=True)
+                for member in names:
+                    if member.startswith(prefix + "assets/") and not member.endswith("/"):
+                        with open(os.path.join(passets, os.path.basename(member)), "wb") as bf:
+                            bf.write(zf.read(member))
+                media, audio_data = _read_assets_dir(passets)
+            else:
+                media_data = json.loads(zf.read(media_store_member).decode("utf-8")) if media_store_member in names else {}
+                media = media_data.get("media", state_data.get("media", {}))
+                audio_data = media_data.get("audio_data", state_data.get("audio_data", {}))
+        active_presentation["project_id"] = new_pid
+        active_presentation["name"] = proj_name
+        active_presentation["slide_meta_list"] = state_data.get("slide_meta_list", [])
+        active_presentation["media"] = media
+        active_presentation["audio_data"] = audio_data
+        ps = state_data.get("player_settings") or {}
+        active_presentation["player_settings"] = {**DEFAULT_PLAYER_SETTINGS, **ps}
+        active_presentation["html"] = None
+        _cleanup_redundant_outputs()
+        _save_studio_state(dirty=True, save_media=True)
+        return jsonify({"status": "success", "name": active_presentation["name"], "redirect": "/studio"})
+    except Exception as e:
+        return Response(f"Failed to import project: {e}", status=400)
 
 
 @app.route('/api/studio/slide/<int:slide_idx>', methods=['PATCH'])
@@ -373,7 +915,23 @@ def api_studio_update_slide(slide_idx):
             slides[slide_idx]["studioDurationSec"] = round(dur, 2)
             st_times = slides[slide_idx].get("stepTimes")
             if isinstance(st_times, list) and old_dur > 0:
-                slides[slide_idx]["stepTimes"] = [min(dur, round(t * (dur / old_dur), 2)) for t in st_times]
+                sc = len(st_times)
+                if sc <= 1:
+                    slides[slide_idx]["stepTimes"] = [0.0] if sc == 1 else []
+                elif (sc - 1) * 0.1 > dur:
+                    slides[slide_idx]["stepTimes"] = [round((i / sc) * dur, 2) for i in range(sc)]
+                else:
+                    scaled = [0.0]
+                    for t in st_times[1:]:
+                        prev_t = scaled[-1]
+                        nxt = round(float(t) * (dur / old_dur), 2)
+                        scaled.append(max(round(prev_t + 0.1, 2), min(round(dur, 2), nxt)))
+                    # Clamp backward from end so adjacent steps never collide at `dur`
+                    for idx_b in range(sc - 1, 0, -1):
+                        max_allowed = round(dur, 2) if idx_b == sc - 1 else round(scaled[idx_b + 1] - 0.1, 2)
+                        if scaled[idx_b] > max_allowed:
+                            scaled[idx_b] = max(round(idx_b * 0.1, 2), max_allowed)
+                    slides[slide_idx]["stepTimes"] = scaled
         except (TypeError, ValueError):
             return Response("Invalid durationSec.", status=400)
     if "stepTimes" in payload and isinstance(payload["stepTimes"], list):
@@ -387,11 +945,21 @@ def api_studio_update_slide(slide_idx):
         if cleaned:
             cleaned[0] = 0.0
             slides[slide_idx]["stepTimes"] = sorted(cleaned)
+    if "requireAllClicks" in payload:
+        val = payload["requireAllClicks"]
+        slides[slide_idx]["requireAllClicks"] = None if val is None else bool(val)
+    if "isQuiz" in payload:
+        slides[slide_idx]["isQuiz"] = bool(payload["isQuiz"])
+    if "correctTriggers" in payload and isinstance(payload["correctTriggers"], list):
+        slides[slide_idx]["correctTriggers"] = [int(x) for x in payload["correctTriggers"] if str(x).isdigit()]
     _save_studio_state()
     return jsonify({
         "status": "success",
         "durationSec": slides[slide_idx]["studioDurationSec"],
         "stepTimes": slides[slide_idx].get("stepTimes", []),
+        "requireAllClicks": slides[slide_idx].get("requireAllClicks"),
+        "isQuiz": bool(slides[slide_idx].get("isQuiz", False)),
+        "correctTriggers": slides[slide_idx].get("correctTriggers", []),
     })
 
 
@@ -474,7 +1042,7 @@ def api_studio_add_audio():
     }
     slides[slide_idx].setdefault("audioCues", []).append(cue)
 
-    _save_studio_state()
+    _save_studio_state(save_media=True)
     return jsonify({"status": "success", "cue": cue})
 
 
@@ -544,12 +1112,41 @@ def api_studio_get_video(video_key):
 
 @app.route('/api/studio/audio/<audio_key>', methods=['GET'])
 def api_studio_get_audio(audio_key):
+    _load_persisted_state()
     data_uri = active_presentation.get("audio_data", {}).get(audio_key)
     if not data_uri:
         return Response("Audio not found.", status=404)
     header, b64_payload = data_uri.split(",", 1) if "," in data_uri else ("data:audio/mpeg;base64", data_uri)
     mime = header.split(";")[0].replace("data:", "") or "audio/mpeg"
-    return Response(base64.b64decode(b64_payload), mimetype=mime)
+    raw_bytes = base64.b64decode(b64_payload)
+    total = len(raw_bytes)
+    range_hdr = request.headers.get("Range")
+    if range_hdr and range_hdr.startswith("bytes="):
+        spec = range_hdr.replace("bytes=", "", 1).split(",")[0].strip()
+        start_s, _, end_s = spec.partition("-")
+        try:
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else (total - 1)
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+        except ValueError:
+            start, end = 0, total - 1
+        chunk = raw_bytes[start:end + 1]
+        return Response(
+            chunk,
+            status=206,
+            mimetype=mime,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+    return Response(
+        raw_bytes,
+        mimetype=mime,
+        headers={"Accept-Ranges": "bytes", "Content-Length": str(total)},
+    )
 
 
 @app.route('/api/studio/audio/<audio_key>', methods=['DELETE'])
@@ -570,7 +1167,7 @@ def api_studio_delete_audio(audio_key):
     if not removed:
         return Response("Audio cue not found.", status=404)
 
-    _save_studio_state()
+    _save_studio_state(save_media=True)
     return jsonify({"status": "success"})
 
 
@@ -579,13 +1176,8 @@ def handle_preview():
     _load_persisted_state()
     _ensure_outputs_fresh()
     html_content = active_presentation.get("html")
-    if not html_content and active_presentation.get("html_path") and os.path.exists(active_presentation["html_path"]):
-        with open(active_presentation["html_path"], "r", encoding="utf-8") as f:
-            html_content = f.read()
-
     if not html_content:
         return Response("No converted presentation found.", status=404)
-
     return Response(html_content, mimetype="text/html; charset=utf-8")
 
 
@@ -595,10 +1187,6 @@ def handle_download():
     _load_persisted_state()
     _ensure_outputs_fresh()
     html_content = active_presentation.get("html")
-    if not html_content and active_presentation.get("html_path") and os.path.exists(active_presentation["html_path"]):
-        with open(active_presentation["html_path"], "r", encoding="utf-8") as f:
-            html_content = f.read()
-
     if not html_content:
         return Response("No converted presentation found.", status=404)
 
@@ -629,30 +1217,23 @@ def handle_download_scorm():
     audio_data = active_presentation.get("audio_data") or {}
 
     if not html_content or not slide_meta_list:
-        scorm_path = active_presentation.get("scorm_path")
-        if not scorm_path or not os.path.exists(scorm_path):
-            return Response("No SCORM package found.", status=404)
-        return send_file(
-            scorm_path,
-            mimetype="application/zip",
-            as_attachment=True,
-            download_name=f"{pptx_name}_SCORM2004.zip",
-        )
+        return Response("No SCORM package found.", status=404)
 
     suffix = "SCORM12" if version == "1.2" else "SCORM2004"
-    scorm_zip_path = os.path.join(OUTPUT_DIR, f"{pptx_name}_{suffix}.zip")
+    zip_buf = io.BytesIO()
     build_b2b_scorm_zip_package(
         pptx_name,
         html_content,
-        scorm_zip_path,
+        zip_buf,
         slide_meta_list=slide_meta_list,
         video_data_obj=media,
         scorm_version=version,
         audio_data_obj=audio_data,
     )
+    zip_buf.seek(0)
 
     return send_file(
-        scorm_zip_path,
+        zip_buf,
         mimetype="application/zip",
         as_attachment=True,
         download_name=f"{pptx_name}_{suffix}.zip",

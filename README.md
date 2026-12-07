@@ -33,13 +33,12 @@ ppt-to-html/
 ├── engine.py                           # OpenXML parser, HTML player generator & SCORM packager
 ├── native_renderer.py                  # Pure-Python PPTX -> HTML/CSS/SVG DOM renderer
 ├── desktop.py                          # Windows desktop launcher (pywebview / Edge app mode)
-├── cli.py                              # CLI entrypoint
 ├── build.spec                          # PyInstaller spec for SCORM_Studio.exe
 ├── assets/
 │   ├── icon.png                        # Desktop app logo
 │   └── icon.ico                        # Windows .exe icon
 ├── public/
-│   ├── converter.html                  # Drag-and-drop .pptx upload UI
+│   ├── dashboard.html                  # SCORM Studio Dashboard & .pptx upload UI
 │   └── studio.html                     # NLE Timeline Studio UI
 ├── api/
 │   └── index.py                        # Vercel serverless entrypoint

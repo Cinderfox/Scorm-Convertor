@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SCORM Studio — Dashboard</title>
+  <link rel="stylesheet" href="/css/dashboard.css" />
+</head>
+
+<body>
+  <div id="studio-rotate-prompt">
+    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#6366f1" stroke-width="1.8"
+      stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+      <line x1="8" y1="21" x2="16" y2="21"></line>
+      <line x1="12" y1="17" x2="12" y2="21"></line>
+    </svg>
+    <div style="font-size:16px;font-weight:700;">Desktop Landscape Required</div>
+    <div style="font-size:12.5px;color:var(--text-secondary);max-width:340px;">SCORM Studio is only available on desktop
+      screens in landscape orientation.</div>
+  </div>
+  <div class="app-shell">
+    <aside class="dash-sidebar">
+      <div class="sidebar-brand">
+        <div class="logo-mark">S</div>
+        <div>
+          <div class="brand-label">SCORM Studio</div>
+          <div class="brand-sub">eLearning Authoring Suite</div>
+        </div>
+      </div>
+
+      <svg class="sidebar-wave-svg" viewBox="0 0 240 160" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sideWaveG1" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#d49b62" stop-opacity="0.34" />
+            <stop offset="55%" stop-color="#8b5a33" stop-opacity="0.16" />
+            <stop offset="100%" stop-color="#15100d" stop-opacity="0" />
+          </linearGradient>
+          <linearGradient id="sideWaveG2" x1="0%" y1="100%" x2="100%" y2="20%">
+            <stop offset="0%" stop-color="#f3cfa0" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="#15100d" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <path d="M-20,160 C40,95 95,125 180,45 L240,10 L240,160 Z" fill="url(#sideWaveG1)" />
+        <path d="M-10,160 C55,115 110,70 220,90 L240,160 Z" fill="url(#sideWaveG2)" />
+        <path d="M0,132 C65,78 135,108 230,36" fill="none" stroke="rgba(231,192,142,0.28)" stroke-width="1.2" />
+        <path d="M0,148 C70,98 145,122 235,58" fill="none" stroke="rgba(212,155,98,0.18)" stroke-width="1" />
+      </svg>
+
+      <nav class="sidebar-nav" aria-label="Primary">
+        <button type="button" class="side-link active" id="nav-dashboard">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            <polyline points="9 22 9 12 15 12 15 22" />
+          </svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="side-link" id="nav-projects">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 2 7 12 12 22 7 12 2" />
+            <polyline points="2 17 12 22 22 17" />
+            <polyline points="2 12 12 17 22 12" />
+          </svg>
+          <span>All Projects</span>
+        </button>
+        <label for="home-import-proj-input" class="side-link" id="btn-home-import-proj">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Open .scormproj</span>
+        </label>
+        <input type="file" id="home-import-proj-input" accept=".scormproj,.zip" style="display:none;" />
+
+        <div class="sidebar-group-label">Resources</div>
+        <button type="button" class="side-link" id="btn-scorm-guide">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span>SCORM &amp; LMS Guide</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button class="btn-studio-update" id="btn-app-update" title="Check for updates"
+          style="width:100%;justify-content:center;">
+          <span class="status-dot"></span>
+          <span class="update-label">v1.0.0</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="dash-content">
+      <header class="dash-header">
+        <div class="search-wrap">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input type="search" id="project-search" class="hub-search" placeholder="Search projects..."
+            aria-label="Search projects" />
+          <kbd class="search-kbd">Ctrl + K</kbd>
+        </div>
+        <div class="toolbar-actions">
+          <a class="btn btn-sm" id="btn-open-studio" href="/studio" style="display:none;">Open Studio &rarr;</a>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-new-project">+ New Project</button>
+        </div>
+      </header>
+
+      <main class="dash-main">
+        <div class="workspace-shell dash-shell">
+          <div class="dash-welcome">
+            <h1 class="dash-h1">SCORM Authoring Dashboard</h1>
+            <p class="dash-subtitle">Create, manage, and publish SCORM-compliant eLearning content - faster.</p>
+          </div>
+
+          <section id="dash-hero" class="dash-hero" style="display:none;"></section>
+
+          <section class="dash-kpis" id="dash-kpis">
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-indigo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                  <polyline points="2 17 12 22 22 17" />
+                  <polyline points="2 12 12 17 22 12" />
+                </svg></div>
+              <div>
+                <div class="kpi-val" id="kpi-projects">0</div>
+                <div class="kpi-lbl">Projects</div>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-sky"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <polygon points="10 8 15 10.5 10 13 10 8" />
+                </svg></div>
+              <div>
+                <div class="kpi-val" id="kpi-slides">0</div>
+                <div class="kpi-lbl">Total Slides</div>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10" />
+                  <polyline points="12 6 12 12 16 14" />
+                </svg></div>
+              <div>
+                <div class="kpi-val" id="kpi-duration">00:00</div>
+                <div class="kpi-lbl">Total Duration</div>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-teal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="2">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                  <polyline points="22 4 12 14.01 9 11.01" />
+                </svg></div>
+              <div>
+                <div class="kpi-val" id="kpi-ready">2004 / 1.2</div>
+                <div class="kpi-lbl">SCORM Ready</div>
+              </div>
+            </div>
+          </section>
+
+          <section id="dash-other-section" class="dash-other-section">
+            <div class="dash-section-head">
+              <div class="dash-tabs-group">
+                <span class="dash-section-heading" id="dash-grid-title">All Projects</span>
+              </div>
+              <div class="dash-view-controls">
+                <select id="project-sort" class="dash-sort" aria-label="Sort projects">
+                  <option value="recent">Last Edited</option>
+                  <option value="name">Name (A–Z)</option>
+                  <option value="slides">Most Slides</option>
+                </select>
+                <div class="view-toggle">
+                  <button type="button" class="view-btn active" id="view-grid-btn" title="Grid view"
+                    aria-label="Grid view">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z" />
+                    </svg>
+                  </button>
+                  <button type="button" class="view-btn" id="view-list-btn" title="List view" aria-label="List view">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M3 5h18v2H3V5zm0 6h18v2H3v-2zm0 6h18v2H3v-2z" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="projects-grid" id="projects-grid"></div>
+          </section>
+          <div class="projects-empty studio-panel" id="projects-empty" style="display:none;">
+            <div style="font-size:15px;font-weight:700;color:var(--text-primary);">No projects yet</div>
+            <div style="font-size:12.5px;color:var(--text-muted);max-width:360px;">Create your first SCORM Studio
+              project from a PowerPoint (.pptx) deck or open an existing .scormproj file.</div>
+            <button type="button" class="btn btn-primary" id="btn-empty-new-project" style="margin-top:8px;">+ New
+              Project</button>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="new-project-modal" class="dash-modal" style="display:none;">
+    <section class="studio-panel dash-modal-card">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span class="panel-title">New Studio Project</span>
+          <span class="panel-pill">PPTX &rarr; HTML5 / SCORM</span>
+        </div>
+        <button type="button" class="remove-btn" id="btn-close-new-project" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path
+              d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </div>
+      <div class="panel-body">
+        <p class="panel-desc">Drop a PowerPoint deck to build an editable timeline project with OpenXML animations,
+          WebGL transitions, audio tracks, and SCORM 2004 / 1.2 export.</p>
+
+        <div class="upload-zone" id="upload-zone" onclick="triggerFileSelect()">
+          <div class="upload-icon">
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z" />
+            </svg>
+          </div>
+          <div>
+            <div class="upload-text-main">Drag &amp; drop your .pptx deck here</div>
+            <div class="upload-text-sub">or click to browse local files</div>
+          </div>
+          <input type="file" id="file-input" accept=".pptx" onchange="handleFileSelect(event)">
+        </div>
+
+        <div class="file-details" id="file-details">
+          <div class="file-info">
+            <div class="pptx-badge">PPTX</div>
+            <div class="file-meta">
+              <span class="file-name" id="file-name">presentation.pptx</span>
+              <span class="file-size" id="file-size">0 MB</span>
+            </div>
+          </div>
+          <button class="remove-btn" onclick="clearFile(event)" title="Remove file">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="error-box" id="error-box"></div>
+
+        <button class="btn-convert" id="convert-btn" onclick="startConversion()" disabled>
+          <span>Convert &amp; Open in Studio</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" />
+          </svg>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <div id="scorm-guide-modal" class="dash-modal" style="display:none;">
+    <section class="studio-panel dash-modal-card" style="max-width:600px;">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span class="panel-title">SCORM &amp; LMS Publishing Guide</span>
+        </div>
+        <button type="button" class="remove-btn" id="btn-close-scorm-guide" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path
+              d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </div>
+      <div class="panel-body" style="gap:12px;font-size:12.5px;line-height:1.55;color:var(--text-secondary);">
+        <div><strong style="color:var(--text-primary);">SCORM 2004 vs SCORM 1.2</strong><br />Use <strong>SCORM
+            2004</strong> for modern LMS platforms (supports <code>cmi.progress_measure</code> and separate
+          completion/success statuses). Use <strong>SCORM 1.2</strong> only for legacy LMSs (4,096-char suspend limit
+          handled automatically).</div>
+        <div><strong style="color:var(--text-primary);">Completion Rules</strong><br />In Studio's Player Settings,
+          choose <strong>All Slides Viewed</strong> (recommended) so learners must visit every slide, or <strong>Reach
+            Last Slide</strong> for linear decks.</div>
+        <div><strong style="color:var(--text-primary);">Bookmarking &amp; Resume</strong><br />The exported player saves
+          the learner's last slide, visited slides, and revealed interactive states into <code>cmi.location</code> and
+          <code>cmi.suspend_data</code> automatically.</div>
+        <div><strong style="color:var(--text-primary);">Testing Before Rollout</strong><br />Upload the exported
+          <code>.zip</code> to <strong>SCORM Cloud</strong> or your staging LMS (Moodle, Cornerstone, TalentLMS) and
+          verify suspend/resume and completion in an LMS iframe.</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="app-dialog-modal" class="dash-modal" style="display:none;z-index:9900;">
+    <section class="studio-panel dash-modal-card" style="max-width:430px;">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span class="panel-title" id="app-dialog-title">Confirm</span>
+        </div>
+        <button type="button" class="remove-btn" id="app-dialog-x" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </div>
+      <div class="panel-body" style="gap:16px;">
+        <p id="app-dialog-msg" style="font-size:13px;line-height:1.55;color:var(--text-secondary);margin:0;"></p>
+        <div style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-sm" id="app-dialog-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" id="app-dialog-ok">OK</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="loading-overlay" id="loading-overlay">
+    <div class="loading-card">
+      <div class="loading-head">
+        <div class="mini-spinner"></div>
+        <h2 class="status-title" id="status-title">Building Studio Project...</h2>
+      </div>
+      <div class="progress-steps">
+        <div class="step-item" id="step-upload">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Uploading presentation...</span>
+        </div>
+        <div class="step-item" id="step-engine">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Parsing OpenXML &amp; animations...</span>
+        </div>
+        <div class="step-item" id="step-render">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Building slides...</span>
+        </div>
+        <div class="step-item" id="step-video">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Extracting media &amp; placements...</span>
+        </div>
+        <div class="step-item" id="step-finish">
+          <span class="step-check"><svg viewBox="0 0 24 24">
+              <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg></span>
+          <span>Opening SCORM Studio...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/dashboard.js"></script>
+</body>
+
+</html>

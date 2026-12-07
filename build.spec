@@ -1,12 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_all
 
 block_cipher = None
+
+extra_datas = []
+extra_binaries = []
+extra_hidden = []
+for pkg in ('webview', 'pythonnet', 'clr_loader', 'cffi'):
+    try:
+        d, b, h = collect_all(pkg)
+        extra_datas += d
+        extra_binaries += b
+        extra_hidden += h
+    except Exception:
+        pass
 
 a = Analysis(
     ['desktop.py'],
     pathex=['.'],
-    binaries=[],
-    datas=[('schemas', 'schemas'), ('public', 'public'), ('app.py', '.'), ('engine.py', '.'), ('native_renderer.py', '.')],
+    binaries=extra_binaries,
+    datas=[('schemas', 'schemas'), ('public', 'public'), ('app.py', '.'), ('engine.py', '.'), ('native_renderer.py', '.')] + extra_datas,
     hiddenimports=[
         'win32com',
         'win32com.client',
@@ -18,11 +31,17 @@ a = Analysis(
         'werkzeug',
         'jinja2',
         'webview',
-    ],
+        'webview.platforms.winforms',
+        'webview.platforms.edgechromium',
+        'pythonnet',
+        'clr_loader',
+        'cffi',
+        '_cffi_backend',
+    ] + extra_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['matplotlib', 'numpy', 'scipy', 'pandas'],
+    excludes=['matplotlib', 'numpy', 'scipy', 'pandas', 'tkinter', 'unittest', 'pydoc', 'test', 'traitlets', 'IPython'],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -42,7 +61,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
