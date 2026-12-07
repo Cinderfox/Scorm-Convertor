@@ -63,6 +63,7 @@ def launch_desktop_studio():
             width=1360,
             height=860,
             min_size=(1024, 680),
+            maximized=True,
         )
         webview.start()
         return
@@ -71,7 +72,7 @@ def launch_desktop_studio():
 
     browser_exe = _find_app_browser()
     if browser_exe:
-        proc = subprocess.Popen([browser_exe, f"--app={url}"])
+        proc = subprocess.Popen([browser_exe, f"--app={url}", "--start-maximized"])
         proc.wait()
     else:
         webbrowser.open(url)

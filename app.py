@@ -534,7 +534,7 @@ def api_update_apply():
                 )
             clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
             subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x08000000, close_fds=True)
-            threading.Timer(0.2, _shutdown_for_update).start()
+            threading.Timer(1.0, _shutdown_for_update).start()
         except Exception as e:
             _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})
 
