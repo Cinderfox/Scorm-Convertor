@@ -435,8 +435,16 @@ def _shutdown_for_update():
                 pass
     except Exception:
         pass
-    time.sleep(0.4)
+    time.sleep(0.15)
     os._exit(0)
+
+
+_UPDATE_PROGRESS = {"state": "idle", "downloaded": 0, "total": 0, "pct": 0, "error": None}
+
+
+@app.route('/api/update/progress', methods=['GET'])
+def api_update_progress():
+    return jsonify(_UPDATE_PROGRESS)
 
 
 @app.route('/api/update/apply', methods=['POST'])
@@ -458,70 +466,74 @@ def api_update_apply():
 
     if not dl_url:
         return Response("No .exe asset URL found in release.", status=400)
-    try:
-        tmp_dir = tempfile.gettempdir()
-        new_exe = os.path.join(tmp_dir, "SCORM_Studio_update.exe")
-        req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
-        with urllib.request.urlopen(req, timeout=120) as resp, open(new_exe, "wb") as out_f:
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                out_f.write(chunk)
 
-        cur_exe = sys.executable
-        pid = os.getpid()
-        bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
-        with open(bat_path, "w", encoding="utf-8") as bf:
-            bf.write(
-                "@echo off\r\n"
-                "setlocal\r\n"
-                f"set PID={pid}\r\n"
-                "set /a TRIES=0\r\n"
-                ":wait_exit\r\n"
-                'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
-                "if not errorlevel 1 (\r\n"
-                "  set /a TRIES+=1\r\n"
-                "  if %TRIES% LSS 20 (\r\n"
-                "    timeout /t 1 /nobreak >nul\r\n"
-                "    goto wait_exit\r\n"
-                "  )\r\n"
-                ")\r\n"
-                "timeout /t 1 /nobreak >nul\r\n"
-                "set /a MTRIES=0\r\n"
-                ":do_move\r\n"
-                f'move /Y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
-                "if errorlevel 1 (\r\n"
-                "  set /a MTRIES+=1\r\n"
-                "  if %MTRIES% LSS 10 (\r\n"
-                "    timeout /t 1 /nobreak >nul\r\n"
-                "    goto do_move\r\n"
-                "  )\r\n"
-                ")\r\n"
-                'set "_MEIPASS2="\r\n'
-                'set "_PYI_APPLICATION_HOME_DIR="\r\n'
-                'set "_PYI_ARCHIVE_FILE="\r\n'
-                'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
-                'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
-                f'start "" "{cur_exe}"\r\n'
-                'del "%~f0"\r\n'
-            )
-        clean_env = {
-            k: v for k, v in os.environ.items()
-            if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
-        }
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass and "PATH" in clean_env:
-            clean_env["PATH"] = os.pathsep.join(
-                p for p in clean_env["PATH"].split(os.pathsep)
-                if os.path.normcase(os.path.normpath(p)) != os.path.normcase(os.path.normpath(meipass))
-            )
-        clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x08000000, close_fds=True)
-        threading.Timer(0.4, _shutdown_for_update).start()
-        return jsonify({"status": "updating", "mode": "exe"})
-    except Exception as e:
-        return Response(f"Update failed: {e}", status=500)
+    if _UPDATE_PROGRESS.get("state") in ("downloading", "relaunching"):
+        return jsonify({"status": "started", "mode": "exe"})
+
+    _UPDATE_PROGRESS.update({"state": "downloading", "downloaded": 0, "total": 0, "pct": 0, "error": None})
+
+    def _run_exe_update():
+        try:
+            tmp_dir = tempfile.gettempdir()
+            new_exe = os.path.join(tmp_dir, "SCORM_Studio_update.exe")
+            req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
+            with urllib.request.urlopen(req, timeout=120) as resp, open(new_exe, "wb") as out_f:
+                total_len = int(resp.headers.get("Content-Length") or 0)
+                _UPDATE_PROGRESS["total"] = total_len
+                downloaded = 0
+                while True:
+                    chunk = resp.read(524288)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    downloaded += len(chunk)
+                    _UPDATE_PROGRESS["downloaded"] = downloaded
+                    if total_len > 0:
+                        _UPDATE_PROGRESS["pct"] = min(99, int((downloaded * 100) / total_len))
+
+            _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
+            cur_exe = sys.executable
+            bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
+            with open(bat_path, "w", encoding="utf-8") as bf:
+                bf.write(
+                    "@echo off\r\n"
+                    "setlocal\r\n"
+                    "set /a MTRIES=0\r\n"
+                    ":do_move\r\n"
+                    f'move /Y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
+                    "if errorlevel 1 (\r\n"
+                    "  set /a MTRIES+=1\r\n"
+                    "  if %MTRIES% LSS 40 (\r\n"
+                    "    ping -n 1 -w 250 127.0.0.1 >nul\r\n"
+                    "    goto do_move\r\n"
+                    "  )\r\n"
+                    ")\r\n"
+                    'set "_MEIPASS2="\r\n'
+                    'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+                    'set "_PYI_ARCHIVE_FILE="\r\n'
+                    'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+                    'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
+                    f'start "" "{cur_exe}"\r\n'
+                    'del "%~f0"\r\n'
+                )
+            clean_env = {
+                k: v for k, v in os.environ.items()
+                if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
+            }
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass and "PATH" in clean_env:
+                clean_env["PATH"] = os.pathsep.join(
+                    p for p in clean_env["PATH"].split(os.pathsep)
+                    if os.path.normcase(os.path.normpath(p)) != os.path.normcase(os.path.normpath(meipass))
+                )
+            clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+            subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x08000000, close_fds=True)
+            threading.Timer(0.2, _shutdown_for_update).start()
+        except Exception as e:
+            _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})
+
+    threading.Thread(target=_run_exe_update, daemon=True).start()
+    return jsonify({"status": "started", "mode": "exe"})
 
 
 @app.route('/upload', methods=['POST'])

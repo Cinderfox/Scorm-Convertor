@@ -542,56 +542,106 @@ async function loadProjectsHub() {
   loadProjectsHub();
 })();
 
-// Studio Version & One-Click Updater
+// Studio Version & Forced Auto-Updater
 (async function initUpdater() {
   const btn = document.getElementById('btn-app-update');
   const label = btn ? btn.querySelector('.update-label') : null;
-  if (!btn || !label) return;
+  if (btn) btn.style.display = 'none';
 
-  async function checkUpdates(manual) {
-    try {
-      if (manual) label.textContent = 'Checking...';
-      const r = await fetch('/api/update/check');
-      if (!r.ok) return;
-      const u = await r.json();
-      if (!u.supported || !u.desktop) {
-        btn.style.display = 'none';
-        return;
-      }
-      btn.style.display = 'inline-flex';
+  function showForceUpdateModal(latestVer, downloadUrl) {
+    let ov = document.getElementById('force-update-overlay');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'force-update-overlay';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,18,0.88);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;';
+      ov.innerHTML = `<div style="background:#161922;color:#f8fafc;border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:24px 28px;max-width:400px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,0.55);text-align:center;">
+        <div style="font-size:16px;font-weight:700;margin-bottom:6px;">Updating SCORM Studio to v${_escHtml(latestVer)}</div>
+        <div id="force-update-sub" style="font-size:12.5px;color:#94a3b8;margin-bottom:16px;">Downloading required update...</div>
+        <div style="width:100%;height:8px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;margin-bottom:10px;">
+          <div id="force-update-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#f59e0b,#fbbf24);transition:width 0.15s linear;"></div>
+        </div>
+        <div id="force-update-pct" style="font-size:12px;font-weight:600;color:#e2e8f0;font-variant-numeric:tabular-nums;">0%</div>
+        <div id="force-update-err" style="display:none;margin-top:12px;font-size:12px;color:#f87171;"></div>
+        <button id="force-update-retry" type="button" style="display:none;margin-top:12px;padding:7px 16px;border-radius:8px;border:none;background:#f59e0b;color:#0f172a;font-weight:600;font-size:12.5px;cursor:pointer;">Retry Update</button>
+      </div>`;
+      document.body.appendChild(ov);
+    }
+    const barEl = document.getElementById('force-update-bar');
+    const pctEl = document.getElementById('force-update-pct');
+    const subEl = document.getElementById('force-update-sub');
+    const errEl = document.getElementById('force-update-err');
+    const retryBtn = document.getElementById('force-update-retry');
 
-      if (u.hasUpdate) {
-        btn.classList.add('has-update');
-        label.textContent = `Update · v${u.latest}`;
-        btn.title = `Current: v${u.current} — Click to install v${u.latest}`;
-        btn.onclick = async () => {
-          btn.disabled = true;
-          label.textContent = 'Downloading update...';
-          const ar = await fetch('/api/update/apply', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ downloadUrl: u.downloadUrl }),
-          });
-          if (ar.ok) {
-            const res = await ar.json().catch(() => ({}));
-            label.textContent = 'Relaunching...';
-            if (res.mode === 'git') {
-              setTimeout(() => location.reload(), 2500);
+    async function startApply() {
+      if (errEl) errEl.style.display = 'none';
+      if (retryBtn) retryBtn.style.display = 'none';
+      if (barEl) barEl.style.width = '0%';
+      if (pctEl) pctEl.textContent = '0%';
+      if (subEl) subEl.textContent = 'Downloading required update...';
+      try {
+        const ar = await fetch('/api/update/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ downloadUrl }),
+        });
+        if (!ar.ok) throw new Error(await ar.text());
+        const res = await ar.json().catch(() => ({}));
+        if (res.mode === 'git') {
+          if (barEl) barEl.style.width = '100%';
+          if (pctEl) pctEl.textContent = '100%';
+          if (subEl) subEl.textContent = 'Relaunching...';
+          setTimeout(() => location.reload(), 2500);
+          return;
+        }
+        const poll = setInterval(async () => {
+          try {
+            const pr = await fetch('/api/update/progress');
+            if (!pr.ok) return;
+            const p = await pr.json();
+            const pct = Number(p.pct || 0);
+            if (barEl) barEl.style.width = `${pct}%`;
+            if (p.total > 0) {
+              const dlMb = (p.downloaded / (1024 * 1024)).toFixed(1);
+              const totMb = (p.total / (1024 * 1024)).toFixed(1);
+              if (pctEl) pctEl.textContent = `${dlMb} / ${totMb} MB (${pct}%)`;
+            } else if (pctEl) {
+              pctEl.textContent = `${pct}%`;
             }
-          } else {
-            btn.disabled = false;
-            label.textContent = `Update · v${u.latest}`;
-            showError('Update failed: ' + await ar.text());
+            if (p.state === 'relaunching') {
+              clearInterval(poll);
+              if (barEl) barEl.style.width = '100%';
+              if (subEl) subEl.textContent = 'Installing & relaunching...';
+            } else if (p.state === 'error') {
+              clearInterval(poll);
+              if (errEl) { errEl.textContent = p.error || 'Update failed.'; errEl.style.display = 'block'; }
+              if (retryBtn) retryBtn.style.display = 'inline-block';
+            }
+          } catch (_) {
+            clearInterval(poll);
           }
-        };
-      } else {
-        btn.classList.remove('has-update');
-        label.textContent = manual ? `Up to date (v${u.current})` : `v${u.current}`;
-        btn.title = `SCORM Studio v${u.current} — Click to check for updates`;
-        btn.onclick = () => checkUpdates(true);
-        if (manual) setTimeout(() => { label.textContent = `v${u.current}`; }, 2200);
+        }, 180);
+      } catch (e) {
+        if (errEl) { errEl.textContent = e.message || 'Update failed.'; errEl.style.display = 'block'; }
+        if (retryBtn) retryBtn.style.display = 'inline-block';
       }
-    } catch (_) { }
+    }
+
+    if (retryBtn) retryBtn.onclick = startApply;
+    startApply();
   }
-  checkUpdates(false);
+
+  try {
+    const r = await fetch('/api/update/check');
+    if (!r.ok) return;
+    const u = await r.json();
+    if (!u.supported || !u.desktop || !u.hasUpdate) {
+      if (btn) btn.style.display = 'none';
+      return;
+    }
+    if (btn && label) {
+      btn.style.display = 'none';
+      label.textContent = `Updating · v${u.latest}`;
+    }
+    showForceUpdateModal(u.latest, u.downloadUrl);
+  } catch (_) { }
 })();

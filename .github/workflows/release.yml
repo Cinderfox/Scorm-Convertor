@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows-desktop.txt'
 
       - name: Install dependencies & PyInstaller
         run: |

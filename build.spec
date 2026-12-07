@@ -6,7 +6,7 @@ block_cipher = None
 extra_datas = []
 extra_binaries = []
 extra_hidden = []
-for pkg in ('webview', 'pythonnet', 'clr_loader', 'cffi'):
+for pkg in ('webview', 'pythonnet', 'clr_loader'):
     try:
         d, b, h = collect_all(pkg)
         extra_datas += d
