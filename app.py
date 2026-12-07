@@ -498,10 +498,26 @@ def api_update_apply():
                 "    goto do_move\r\n"
                 "  )\r\n"
                 ")\r\n"
+                'set "_MEIPASS2="\r\n'
+                'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+                'set "_PYI_ARCHIVE_FILE="\r\n'
+                'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+                'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
                 f'start "" "{cur_exe}"\r\n'
                 'del "%~f0"\r\n'
             )
-        subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=0x08000000, close_fds=True)
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
+        }
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass and "PATH" in clean_env:
+            clean_env["PATH"] = os.pathsep.join(
+                p for p in clean_env["PATH"].split(os.pathsep)
+                if os.path.normcase(os.path.normpath(p)) != os.path.normcase(os.path.normpath(meipass))
+            )
+        clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x08000000, close_fds=True)
         threading.Timer(0.4, _shutdown_for_update).start()
         return jsonify({"status": "updating", "mode": "exe"})
     except Exception as e:
