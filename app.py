@@ -477,12 +477,12 @@ def api_update_apply():
             tmp_dir = tempfile.gettempdir()
             new_exe = os.path.join(tmp_dir, "SCORM_Studio_update.exe")
             req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(new_exe, "wb") as out_f:
+            with urllib.request.urlopen(req, timeout=20) as resp, open(new_exe, "wb") as out_f:
                 total_len = int(resp.headers.get("Content-Length") or 0)
                 _UPDATE_PROGRESS["total"] = total_len
                 downloaded = 0
                 while True:
-                    chunk = resp.read(524288)
+                    chunk = resp.read(65536)
                     if not chunk:
                         break
                     out_f.write(chunk)

@@ -548,7 +548,7 @@ async function loadProjectsHub() {
   const label = btn ? btn.querySelector('.update-label') : null;
   if (btn) btn.style.display = 'none';
 
-  function showForceUpdateModal(latestVer, downloadUrl) {
+  function showForceUpdateModal(latestVer, downloadUrl, releaseUrl) {
     let ov = document.getElementById('force-update-overlay');
     if (!ov) {
       ov = document.createElement('div');
@@ -562,7 +562,11 @@ async function loadProjectsHub() {
         </div>
         <div id="force-update-pct" style="font-size:12px;font-weight:600;color:#e2e8f0;font-variant-numeric:tabular-nums;">0%</div>
         <div id="force-update-err" style="display:none;margin-top:12px;font-size:12px;color:#f87171;"></div>
-        <button id="force-update-retry" type="button" style="display:none;margin-top:12px;padding:7px 16px;border-radius:8px;border:none;background:#f59e0b;color:#0f172a;font-weight:600;font-size:12.5px;cursor:pointer;">Retry Update</button>
+        <div id="force-update-actions" style="display:none;margin-top:12px;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button id="force-update-retry" type="button" style="padding:7px 14px;border-radius:8px;border:none;background:#f59e0b;color:#0f172a;font-weight:600;font-size:12.5px;cursor:pointer;">Retry</button>
+          <a id="force-update-browser" href="#" target="_blank" rel="noopener" style="display:none;padding:7px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);color:#e2e8f0;text-decoration:none;font-size:12.5px;">Open Release</a>
+          <button id="force-update-skip" type="button" style="padding:7px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:#94a3b8;font-size:12.5px;cursor:pointer;">Continue Offline</button>
+        </div>
       </div>`;
       document.body.appendChild(ov);
     }
@@ -570,11 +574,19 @@ async function loadProjectsHub() {
     const pctEl = document.getElementById('force-update-pct');
     const subEl = document.getElementById('force-update-sub');
     const errEl = document.getElementById('force-update-err');
+    const actionsEl = document.getElementById('force-update-actions');
     const retryBtn = document.getElementById('force-update-retry');
+    const browserLink = document.getElementById('force-update-browser');
+    const skipBtn = document.getElementById('force-update-skip');
+    if (browserLink && releaseUrl) {
+      browserLink.href = releaseUrl;
+      browserLink.style.display = 'inline-block';
+    }
+    if (skipBtn) skipBtn.onclick = () => ov.remove();
 
     async function startApply() {
       if (errEl) errEl.style.display = 'none';
-      if (retryBtn) retryBtn.style.display = 'none';
+      if (actionsEl) actionsEl.style.display = 'none';
       if (barEl) barEl.style.width = '0%';
       if (pctEl) pctEl.textContent = '0%';
       if (subEl) subEl.textContent = 'Downloading required update...';
@@ -614,7 +626,7 @@ async function loadProjectsHub() {
             } else if (p.state === 'error') {
               clearInterval(poll);
               if (errEl) { errEl.textContent = p.error || 'Update failed.'; errEl.style.display = 'block'; }
-              if (retryBtn) retryBtn.style.display = 'inline-block';
+              if (actionsEl) actionsEl.style.display = 'flex';
             }
           } catch (_) {
             clearInterval(poll);
@@ -622,7 +634,7 @@ async function loadProjectsHub() {
         }, 180);
       } catch (e) {
         if (errEl) { errEl.textContent = e.message || 'Update failed.'; errEl.style.display = 'block'; }
-        if (retryBtn) retryBtn.style.display = 'inline-block';
+        if (actionsEl) actionsEl.style.display = 'flex';
       }
     }
 
@@ -642,6 +654,6 @@ async function loadProjectsHub() {
       btn.style.display = 'none';
       label.textContent = `Updating · v${u.latest}`;
     }
-    showForceUpdateModal(u.latest, u.downloadUrl);
+    showForceUpdateModal(u.latest, u.downloadUrl, u.releaseUrl);
   } catch (_) { }
 })();
