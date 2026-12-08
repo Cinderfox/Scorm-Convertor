@@ -43,6 +43,9 @@ function _wrapAcc(title, inner, collapsed = false) {
 }
 function _autoExtractSlideTitle(slideObj, idx) {
   const html = (slideObj && slideObj.domHtml) || '';
+  if (!html) {
+    return (slideObj && slideObj.autoTitle) ? slideObj.autoTitle : `Slide ${idx + 1}`;
+  }
   const tmp = document.createElement('div');
   tmp.innerHTML = html;
   const candidates = [];

@@ -20,8 +20,8 @@ Renders slides directly from `.pptx` OpenXML into crisp **native HTML/CSS/SVG DO
   - Drag-and-drop MP3/WAV/M4A upload anywhere on the timeline, real-time Web Audio waveforms, left & right edge audio cropping (`trimStartSec` + `durationSec`), drag-to-move across slides, right-click delete, and instant in-memory edits (HTML/SCORM ZIP rebuilt lazily on preview/export).
 - **SCORM 2004 & SCORM 1.2 Export**
   - Packages `imsmanifest.xml`, XSD schemas (`schemas/`), `APIWrapper.js`, and all media into LMS-compliant `.zip` archives with suspend/resume bookmarking (`cmi.location` / `cmi.core.lesson_location`).
-- **Windows Desktop App + One-Click GitHub Auto-Updater**
-  - Runs natively via `pywebview` (`desktop.py`) or as a standalone `SCORM_Studio.exe` (`build.spec`) with built-in one-click updates from GitHub Releases.
+- **Desktop App (Windows `.exe` & macOS `.dmg`) + GitHub Auto-Updater**
+  - Runs natively via `pywebview` (`desktop.py`) on Windows and macOS, or as standalone `SCORM_Studio.exe` (`build.spec`) / `SCORM_Studio_macOS.dmg` (`build_mac.spec`) with built-in updates from GitHub Releases.
 
 ---
 
@@ -32,8 +32,9 @@ ppt-to-html/
 ├── app.py                              # Flask web server, Studio APIs & GitHub auto-updater
 ├── engine.py                           # OpenXML parser, HTML player generator & SCORM packager
 ├── native_renderer.py                  # Pure-Python PPTX -> HTML/CSS/SVG DOM renderer
-├── desktop.py                          # Windows desktop launcher (pywebview / Edge app mode)
-├── build.spec                          # PyInstaller spec for SCORM_Studio.exe
+├── desktop.py                          # Desktop launcher (pywebview / Chrome/Edge app mode)
+├── build.spec                          # PyInstaller spec for Windows SCORM_Studio.exe
+├── build_mac.spec                      # PyInstaller spec for macOS SCORM Studio.app
 ├── assets/
 │   ├── icon.png                        # Desktop app logo
 │   └── icon.ico                        # Windows .exe icon
@@ -43,9 +44,10 @@ ppt-to-html/
 ├── api/
 │   └── index.py                        # Vercel serverless entrypoint
 ├── schemas/                            # SCORM XML Schema Definitions (XSD)
-├── .github/workflows/release.yml       # Auto-builds SCORM_Studio.exe on v* tags
+├── .github/workflows/release.yml       # Auto-builds Windows .exe & macOS .dmg on v* tags
 ├── requirements.txt                    # Web / Vercel dependencies
-├── requirements-windows-desktop.txt    # Windows desktop dependencies (pywebview, pywin32)
+├── requirements-windows-desktop.txt    # Windows desktop dependencies (pywebview)
+├── requirements-macos-desktop.txt      # macOS desktop dependencies (pywebview / PyObjC)
 ├── vercel.json                         # Vercel routing & serverless function config
 └── .vercelignore                       # Excludes .venv, local outputs, and desktop files
 ```
@@ -91,6 +93,22 @@ pip install -r requirements-windows-desktop.txt pyinstaller
 pyinstaller --clean -y build.spec
 ```
 Output: `dist/SCORM_Studio.exe`.
+
+#### Build `SCORM_Studio_macOS.dmg` locally (on macOS)
+```bash
+pip install -r requirements-macos-desktop.txt pyinstaller
+pyinstaller --clean -y build_mac.spec
+mkdir -p dist/dmg_stage
+cp -R "dist/SCORM Studio.app" dist/dmg_stage/
+ln -s /Applications dist/dmg_stage/Applications
+hdiutil create -volname "SCORM Studio" -srcfolder dist/dmg_stage -ov -format UDZO "dist/SCORM_Studio_macOS.dmg"
+```
+Output: `dist/SCORM_Studio_macOS.dmg`.
+
+> **macOS Gatekeeper note (unsigned builds):** On first launch of a downloaded `.dmg`, macOS may warn about an unidentified developer. Right-click `SCORM Studio.app` → **Open**, or run:
+> ```bash
+> xattr -cr "/Applications/SCORM Studio.app"
+> ```
 
 #### Automated Releases & One-Click Updates
 Push a version tag to GitHub:

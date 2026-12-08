@@ -6,7 +6,9 @@ function resolveStageImages(rootEl) {
   const imgs = studioState.imageData || {};
   rootEl.querySelectorAll('img[data-img-key]').forEach(el => {
     const k = el.dataset.imgKey;
-    if (imgs[k]) el.src = imgs[k];
+    if (!k) return;
+    el.loading = 'lazy';
+    el.src = imgs[k] || `/api/studio/image/${encodeURIComponent(k)}`;
   });
 }
 
@@ -398,6 +400,7 @@ function applyStudioStepAnimations(slide, forceReplay = false, smoothTransition 
 }
 
 let lastRenderedBinSignature = '';
+let _binObserver = null;
 function renderMediaBin(force = false) {
   const sig = studioState.slides.map(s => `${s.index}:${s.durationSec}:${(s.audioCues || []).length}`).join('|');
   const list = document.getElementById('slide-bin-list');
@@ -408,24 +411,59 @@ function renderMediaBin(force = false) {
     return;
   }
   lastRenderedBinSignature = sig;
+  if (_binObserver) { _binObserver.disconnect(); _binObserver = null; }
   list.innerHTML = '';
+
+  const mountThumb = async (card, s, idx) => {
+    if (card.dataset.thumbMounted === '1') return;
+    card.dataset.thumbMounted = '1';
+    if (!s._domLoaded && typeof ensureSlideDom === 'function') {
+      await ensureSlideDom(idx);
+    }
+    const inner = card.querySelector('.slide-card-thumb-inner');
+    if (inner && !inner.dataset.filled) {
+      inner.dataset.filled = '1';
+      inner.innerHTML = s.domHtml || '';
+      resolveStageImages(inner);
+    }
+  };
+
+  const binScroll = document.getElementById('media-bin');
+  if (typeof IntersectionObserver !== 'undefined') {
+    _binObserver = new IntersectionObserver((entries) => {
+      entries.forEach(ent => {
+        if (!ent.isIntersecting) return;
+        const card = ent.target;
+        const idx = Number(card.dataset.slideIdx);
+        const s = studioState.slides[idx];
+        if (s) mountThumb(card, s, idx);
+        _binObserver.unobserve(card);
+      });
+    }, { root: binScroll || null, rootMargin: '260px 0px' });
+  }
+
   studioState.slides.forEach((s, idx) => {
     const card = document.createElement('div');
     card.className = 'slide-card' + (idx === currentSlide ? ' active' : '');
+    card.dataset.slideIdx = String(idx);
     const cues = (s.audioCues || []).length;
     const sw = s.slideWidth || 1280;
     const sh = s.slideHeight || 720;
     const thumbScale = 196 / sw;
     card.innerHTML = `
       <div class="slide-card-thumb">
-        <div class="slide-card-thumb-inner" style="width:${sw}px;height:${sh}px;transform:scale(${thumbScale});">${s.domHtml || ''}</div>
+        <div class="slide-card-thumb-inner" style="width:${sw}px;height:${sh}px;transform:scale(${thumbScale});"></div>
       </div>
       <div class="slide-card-foot">
         <span>Slide ${idx + 1} (${(Number(s.durationSec) || 6).toFixed(1)}s)</span>
         <span>${cues ? cues + ' MP3' : ''}</span>
       </div>
     `;
-    resolveStageImages(card);
+    if (s._domLoaded || idx < 6 || !_binObserver) {
+      mountThumb(card, s, idx);
+    } else {
+      _binObserver.observe(card);
+    }
     card.onclick = () => {
       if (typeof stopPreviewAudio === 'function') stopPreviewAudio();
       const ranges = getSlideRanges();
@@ -943,6 +981,19 @@ function renderMonitor() {
     studioRevealed = (studioRevealedHistory[currentSlide] || []).slice();
     lastMonitorStateKey = `${currentSlide}:${currentStep}`;
     renderInspector();
+    if (!slide._domLoaded && typeof ensureSlideDom === 'function') {
+      const targetIdx = currentSlide;
+      mountedMonitorSlide = -1;
+      stage.style.visibility = 'visible';
+      stage.innerHTML = '<div class="sk-shimmer" style="width:100%;height:100%;border-radius:6px;"></div>';
+      ensureSlideDom(targetIdx).then(() => {
+        if (currentSlide === targetIdx) renderMonitor();
+      });
+      return;
+    }
+    if (currentSlide + 1 < studioState.slides.length && typeof ensureSlideDom === 'function') {
+      ensureSlideDom(currentSlide + 1);
+    }
     stage.style.visibility = 'hidden';
     stage.innerHTML = slide.domHtml || '';
     resolveStageImages(stage);

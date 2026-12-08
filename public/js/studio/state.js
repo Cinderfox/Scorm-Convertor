@@ -374,6 +374,35 @@ function showStudioLoadingSkeleton() {
   }
 }
 
+const _slideDomPromises = {};
+async function ensureSlideDom(slideIdx) {
+  const s = studioState && studioState.slides && studioState.slides[slideIdx];
+  if (!s) return null;
+  if (s._domLoaded || s.domHtml) {
+    s._domLoaded = true;
+    return s;
+  }
+  const cacheKey = `${studioState.projectId || 'default'}:${slideIdx}`;
+  if (_slideDomPromises[cacheKey]) return _slideDomPromises[cacheKey];
+  _slideDomPromises[cacheKey] = fetch(`/api/studio/slide/${slideIdx}/dom`)
+    .then(r => (r.ok ? r.json() : null))
+    .then(d => {
+      if (d && studioState.slides && studioState.slides[slideIdx] === s) {
+        s.domHtml = d.domHtml || '';
+        s.animWaves = d.animWaves || [];
+        s.interactiveEffects = d.interactiveEffects || {};
+        s._domLoaded = true;
+      }
+      delete _slideDomPromises[cacheKey];
+      return s;
+    })
+    .catch(() => {
+      delete _slideDomPromises[cacheKey];
+      return s;
+    });
+  return _slideDomPromises[cacheKey];
+}
+
 async function loadState() {
   if (!studioState || !studioState.hasDeck) {
     showStudioLoadingSkeleton();

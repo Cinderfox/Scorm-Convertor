@@ -21,8 +21,6 @@ a = Analysis(
     binaries=extra_binaries,
     datas=[('schemas', 'schemas'), ('public', 'public'), ('app.py', '.'), ('engine.py', '.'), ('native_renderer.py', '.')] + extra_datas,
     hiddenimports=[
-        'win32com',
-        'win32com.client',
         'PIL',
         'Pillow',
         'pptx',

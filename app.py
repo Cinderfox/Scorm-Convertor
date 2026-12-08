@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.11"
+APP_VERSION = "1.0.12"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -483,11 +483,13 @@ def api_update_check():
             data = json.loads(resp.read().decode("utf-8"))
         latest = str(data.get("tag_name") or "").lstrip("vV")
         assets = data.get("assets") or []
-        exe_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None)
-        dl_url = exe_asset.get("browser_download_url") if exe_asset else None
+        asset_ext = ".dmg" if sys.platform == "darwin" else ".exe"
+        pkg_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(asset_ext)), None)
+        dl_url = pkg_asset.get("browser_download_url") if pkg_asset else None
         has_update = bool(latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION) and (dl_url or not getattr(sys, "frozen", False)))
         return jsonify({
             "supported": True,
+            "platform": sys.platform,
             "desktop": bool(getattr(sys, "frozen", False) or os.environ.get("SCORM_DESKTOP") == "1"),
             "frozen": bool(getattr(sys, "frozen", False)),
             "current": APP_VERSION,
@@ -545,6 +547,14 @@ def api_update_apply():
             return jsonify({"status": "updating", "mode": "git"})
         except Exception as e:
             return Response(f"Git update failed: {e}", status=500)
+
+    if sys.platform == "darwin":
+        import webbrowser
+        target_url = dl_url or payload.get("releaseUrl")
+        if not target_url:
+            return Response("No .dmg asset URL found in release.", status=400)
+        webbrowser.open(target_url)
+        return jsonify({"status": "browser", "mode": "dmg", "url": target_url})
 
     if not dl_url:
         return Response("No .exe asset URL found in release.", status=400)
@@ -696,16 +706,22 @@ def handle_upload():
 
 @app.route('/api/studio/state', methods=['GET'])
 def api_studio_state():
+    import re
     _load_persisted_state()
     slides_summary = []
-    media = active_presentation.get("media") or {}
-    images_map = media.get("__images__", {}) if isinstance(media, dict) else {}
     for idx, s in enumerate(active_presentation.get("slide_meta_list", [])):
         steps_count = int(s.get("linearStepsCount") or s.get("stepsCount") or 1)
         dur = float(s.get("studioDurationSec") or 5.0)
         step_times = s.get("stepTimes")
         if not isinstance(step_times, list) or len(step_times) != steps_count:
             step_times = [round((i / max(1, steps_count)) * dur, 2) for i in range(steps_count)]
+        raw_dom = s.get("domHtml", "") or ""
+        auto_title = ""
+        if not (s.get("tocTitle") or "").strip() and raw_dom:
+            txt_only = re.sub(r'<[^>]+>', ' ', raw_dom)
+            txt_only = re.sub(r'\s+', ' ', txt_only).strip()
+            auto_title = txt_only[:60] if txt_only else f"Slide {idx + 1}"
+        include_dom = (idx == 0)
         slides_summary.append({
             "index": idx,
             "stepsCount": steps_count,
@@ -719,11 +735,13 @@ def api_studio_state():
             "width": float(s.get("width", 100) or 100),
             "height": float(s.get("height", 100) or 100),
             "audioCues": s.get("audioCues", []),
-            "domHtml": s.get("domHtml", ""),
+            "domHtml": raw_dom if include_dom else "",
+            "_domLoaded": include_dom,
+            "autoTitle": auto_title,
             "slideWidth": int(s.get("slideWidth") or 1280),
             "slideHeight": int(s.get("slideHeight") or 720),
-            "animWaves": s.get("animWaves", []),
-            "interactiveEffects": s.get("interactiveEffects", {}),
+            "animWaves": s.get("animWaves", []) if include_dom else [],
+            "interactiveEffects": s.get("interactiveEffects", {}) if include_dom else {},
             "triggerMap": s.get("triggerMap", {}),
             "triggerLabels": s.get("triggerLabels", {}),
             "requireAllClicks": s.get("requireAllClicks"),
@@ -738,9 +756,37 @@ def api_studio_state():
         "projectId": active_presentation.get("project_id", "default"),
         "name": active_presentation.get("name", "presentation"),
         "slides": slides_summary,
-        "imageData": images_map,
         "playerSettings": active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
     })
+
+
+@app.route('/api/studio/slide/<int:slide_idx>/dom', methods=['GET'])
+def api_studio_slide_dom(slide_idx):
+    _load_persisted_state()
+    slides = active_presentation.get("slide_meta_list", [])
+    if slide_idx < 0 or slide_idx >= len(slides):
+        return Response("Slide not found.", status=404)
+    s = slides[slide_idx]
+    return jsonify({
+        "index": slide_idx,
+        "domHtml": s.get("domHtml", ""),
+        "animWaves": s.get("animWaves", []),
+        "interactiveEffects": s.get("interactiveEffects", {}),
+    })
+
+
+@app.route('/api/studio/image/<path:img_key>', methods=['GET'])
+def api_studio_get_image(img_key):
+    _load_persisted_state()
+    media = active_presentation.get("media") or {}
+    images_map = media.get("__images__", {}) if isinstance(media, dict) else {}
+    data_uri = images_map.get(img_key)
+    if not data_uri:
+        return Response("Image not found.", status=404)
+    header, b64_payload = data_uri.split(",", 1) if "," in data_uri else ("data:image/png;base64", data_uri)
+    mime = header.split(";")[0].replace("data:", "") or "image/png"
+    raw = base64.b64decode(b64_payload)
+    return Response(raw, mimetype=mime, headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.route('/api/studio/settings', methods=['PATCH'])
@@ -771,7 +817,6 @@ def api_studio_update_settings():
 
 @app.route('/api/studio/projects', methods=['GET'])
 def api_studio_list_projects():
-    _load_persisted_state()
     idx = _load_projects_index()
     seen = set()
     deduped = []
@@ -801,13 +846,22 @@ def api_studio_list_projects():
 @app.route('/api/studio/projects/<project_id>/thumb', methods=['GET'])
 def api_studio_project_thumb(project_id):
     import re
-    _, pstate, passets, legacy_pmedia = _project_paths(project_id)
-    if not os.path.exists(pstate):
+    pdir, pstate, passets, legacy_pmedia = _project_paths(project_id)
+    thumb_path = os.path.join(pdir, "thumb.json")
+    in_mem = (project_id == active_presentation.get("project_id") and bool(active_presentation.get("slide_meta_list")))
+    if not in_mem and not os.path.exists(pstate):
         return Response("Project not found.", status=404)
     try:
-        with open(pstate, "r", encoding="utf-8") as sf:
-            saved = json.load(sf)
-        slides = saved.get("slide_meta_list") or []
+        if os.path.exists(thumb_path) and (not os.path.exists(pstate) or os.path.getmtime(thumb_path) >= os.path.getmtime(pstate)):
+            with open(thumb_path, "r", encoding="utf-8") as tf:
+                return Response(tf.read(), mimetype="application/json", headers={"Cache-Control": "public, max-age=300"})
+
+        if in_mem:
+            slides = active_presentation.get("slide_meta_list") or []
+        else:
+            with open(pstate, "r", encoding="utf-8") as sf:
+                saved = json.load(sf)
+            slides = saved.get("slide_meta_list") or []
         if not slides:
             return jsonify({"domHtml": "", "images": {}})
         s0 = slides[0]
@@ -815,7 +869,12 @@ def api_studio_project_thumb(project_id):
         needed_keys = set(re.findall(r'data-img-key="([^"]+)"', dom_html))
         images = {}
         if needed_keys:
-            if os.path.exists(os.path.join(passets, "assets_index.json")):
+            if in_mem:
+                all_imgs = (active_presentation.get("media") or {}).get("__images__") or {}
+                for k in needed_keys:
+                    if k in all_imgs:
+                        images[k] = all_imgs[k]
+            elif os.path.exists(os.path.join(passets, "assets_index.json")):
                 with open(os.path.join(passets, "assets_index.json"), "r", encoding="utf-8") as af:
                     aidx = json.load(af)
                 for k in needed_keys:
@@ -832,12 +891,20 @@ def api_studio_project_thumb(project_id):
                 for k in needed_keys:
                     if k in all_imgs:
                         images[k] = all_imgs[k]
-        return jsonify({
+        payload = {
             "domHtml": dom_html,
             "slideWidth": int(s0.get("slideWidth") or 1280),
             "slideHeight": int(s0.get("slideHeight") or 720),
             "images": images,
-        })
+        }
+        payload_json = json.dumps(payload, separators=(",", ":"))
+        try:
+            os.makedirs(pdir, exist_ok=True)
+            with open(thumb_path, "w", encoding="utf-8") as tf:
+                tf.write(payload_json)
+        except OSError:
+            pass
+        return Response(payload_json, mimetype="application/json", headers={"Cache-Control": "public, max-age=300"})
     except Exception as e:
         return Response(str(e), status=500)
 
