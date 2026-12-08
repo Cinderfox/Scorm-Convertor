@@ -49,7 +49,7 @@ def launch_desktop_studio():
     url = f"http://127.0.0.1:{port}/"
 
     server_thread = threading.Thread(
-        target=lambda: flask_app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False),
+        target=lambda: flask_app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False, threaded=True),
         daemon=True,
     )
     server_thread.start()

@@ -4,6 +4,21 @@ let playheadSec = 0;
 let currentSlide = 0;
 let currentStep = 0;
 let selectedAudioKey = null;
+let selectedAudioKeys = new Set();
+
+function selectSingleAudio(k) {
+  selectedAudioKey = k || null;
+  selectedAudioKeys = k ? new Set([k]) : new Set();
+}
+
+function clearAudioSelection() {
+  selectedAudioKey = null;
+  selectedAudioKeys = new Set();
+}
+
+function isAudioSelected(k) {
+  return !!k && (selectedAudioKeys.has(k) || selectedAudioKey === k);
+}
 
 let isPlaying = false;
 let playRaf = null;
@@ -44,6 +59,41 @@ function drawClipWaveform(canvas, audioKey, trimInSec, durSec, isLoop = false) {
   }
 }
 
+async function _decodeWaveformBuffer(audioKey, buf) {
+  if (!waveCtx) waveCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await waveCtx.decodeAudioData(buf);
+  const ch = decoded.getChannelData(0);
+  const bins = Math.min(2000, Math.max(120, Math.round(decoded.duration * 25)));
+  const blockSize = Math.max(1, Math.floor(ch.length / bins));
+  const peaks = new Float32Array(bins);
+  let maxPeak = 0.01;
+  for (let i = 0; i < bins; i++) {
+    let peak = 0;
+    const start = i * blockSize;
+    const end = Math.min(ch.length, start + blockSize);
+    for (let j = start; j < end; j += Math.max(1, Math.floor(blockSize / 32))) {
+      const v = Math.abs(ch[j]);
+      if (v > peak) peak = v;
+    }
+    peaks[i] = peak;
+    if (peak > maxPeak) maxPeak = peak;
+  }
+  for (let i = 0; i < bins; i++) peaks[i] /= maxPeak;
+  waveformCache[audioKey] = { duration: decoded.duration, peaks };
+}
+
+async function cacheWaveformFromFile(audioKey, file) {
+  if (!audioKey || !file || (waveformCache[audioKey] && waveformCache[audioKey] !== 'loading')) return;
+  waveformCache[audioKey] = 'loading';
+  try {
+    const buf = await file.arrayBuffer();
+    await _decodeWaveformBuffer(audioKey, buf);
+    renderTimeline();
+  } catch (_) {
+    delete waveformCache[audioKey];
+  }
+}
+
 async function ensureWaveform(audioKey, canvas, trimInSec, durSec, isLoop = false) {
   if (waveformCache[audioKey] === 'loading') return;
   if (waveformCache[audioKey]) {
@@ -52,28 +102,9 @@ async function ensureWaveform(audioKey, canvas, trimInSec, durSec, isLoop = fals
   }
   waveformCache[audioKey] = 'loading';
   try {
-    if (!waveCtx) waveCtx = new (window.AudioContext || window.webkitAudioContext)();
     const res = await fetch(`/api/studio/audio/${encodeURIComponent(audioKey)}`);
     const buf = await res.arrayBuffer();
-    const decoded = await waveCtx.decodeAudioData(buf);
-    const ch = decoded.getChannelData(0);
-    const bins = Math.min(2000, Math.max(120, Math.round(decoded.duration * 25)));
-    const blockSize = Math.max(1, Math.floor(ch.length / bins));
-    const peaks = new Float32Array(bins);
-    let maxPeak = 0.01;
-    for (let i = 0; i < bins; i++) {
-      let peak = 0;
-      const start = i * blockSize;
-      const end = Math.min(ch.length, start + blockSize);
-      for (let j = start; j < end; j += Math.max(1, Math.floor(blockSize / 32))) {
-        const v = Math.abs(ch[j]);
-        if (v > peak) peak = v;
-      }
-      peaks[i] = peak;
-      if (peak > maxPeak) maxPeak = peak;
-    }
-    for (let i = 0; i < bins; i++) peaks[i] /= maxPeak;
-    waveformCache[audioKey] = { duration: decoded.duration, peaks };
+    await _decodeWaveformBuffer(audioKey, buf);
     renderTimeline();
   } catch (_) {
     delete waveformCache[audioKey];

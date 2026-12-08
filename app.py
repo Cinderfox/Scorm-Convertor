@@ -10,9 +10,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -163,6 +164,85 @@ def _write_assets_dir(assets_dir, media, audio_data):
         json.dump(index, af, separators=(",", ":"))
 
 
+_state_save_lock = threading.RLock()
+_deferred_save_timer = None
+
+
+def _schedule_studio_state_save(dirty=True, delay=0.25):
+    global _deferred_save_timer
+    active_presentation["dirty"] = dirty
+    with _state_save_lock:
+        if _deferred_save_timer is not None:
+            try:
+                _deferred_save_timer.cancel()
+            except Exception:
+                pass
+        t = threading.Timer(delay, lambda: _save_studio_state(dirty=active_presentation.get("dirty", True), save_media=False))
+        t.daemon = True
+        _deferred_save_timer = t
+        t.start()
+
+
+def _upsert_audio_batch_files(items):
+    """Write one or more audio binary files and update assets_index.json in a single pass."""
+    import re
+    if not items:
+        return
+    pid = active_presentation.get("project_id") or "default"
+    _, _, passets, _ = _project_paths(pid)
+    idx_path = os.path.join(passets, "assets_index.json")
+    with _state_save_lock:
+        if not os.path.exists(idx_path):
+            _write_assets_dir(passets, active_presentation.get("media", {}), active_presentation.get("audio_data", {}))
+            return
+        try:
+            with open(idx_path, "r", encoding="utf-8") as f:
+                index = json.load(f)
+        except Exception:
+            index = {"images": {}, "video": {}, "audio": {}}
+        index.setdefault("audio", {})
+        os.makedirs(passets, exist_ok=True)
+        for audio_key, mime, raw_bytes in items:
+            ext = _MIME_EXT_MAP.get(mime, "mp3")
+            safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(audio_key))[:36].strip("_") or "item"
+            fname = f"aud_{safe_key}.{ext}"
+            with open(os.path.join(passets, fname), "wb") as bf:
+                bf.write(raw_bytes)
+            index["audio"][audio_key] = {"file": fname, "mime": mime}
+        with open(idx_path, "w", encoding="utf-8") as af:
+            json.dump(index, af, separators=(",", ":"))
+
+
+def _upsert_audio_asset_file(audio_key, mime, raw_bytes):
+    _upsert_audio_batch_files([(audio_key, mime, raw_bytes)])
+
+
+def _delete_audio_asset_file(audio_key):
+    pid = active_presentation.get("project_id") or "default"
+    _, _, passets, _ = _project_paths(pid)
+    idx_path = os.path.join(passets, "assets_index.json")
+    with _state_save_lock:
+        if not os.path.exists(idx_path):
+            return
+        try:
+            with open(idx_path, "r", encoding="utf-8") as f:
+                index = json.load(f)
+        except Exception:
+            return
+        aud_map = index.get("audio")
+        if isinstance(aud_map, dict) and audio_key in aud_map:
+            info = aud_map.pop(audio_key, None)
+            if isinstance(info, dict) and info.get("file"):
+                fpath = os.path.join(passets, info["file"])
+                if os.path.exists(fpath):
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+            with open(idx_path, "w", encoding="utf-8") as af:
+                json.dump(index, af, separators=(",", ":"))
+
+
 def _read_assets_dir(assets_dir):
     idx_path = os.path.join(assets_dir, "assets_index.json")
     if not os.path.exists(idx_path):
@@ -307,37 +387,39 @@ def _save_studio_state(dirty=True, save_media=False):
         "player_settings": active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
     }
     try:
-        with open(STATE_FILE, "w", encoding="utf-8") as sf:
-            json.dump(state_payload, sf, separators=(",", ":"))
+        state_json = json.dumps(state_payload, separators=(",", ":"))
+        with _state_save_lock:
+            with open(STATE_FILE, "w", encoding="utf-8") as sf:
+                sf.write(state_json)
 
-        pdir, pstate, passets, legacy_pmedia = _project_paths(pid)
-        os.makedirs(pdir, exist_ok=True)
-        with open(pstate, "w", encoding="utf-8") as psf:
-            json.dump(state_payload, psf, separators=(",", ":"))
+            pdir, pstate, passets, legacy_pmedia = _project_paths(pid)
+            os.makedirs(pdir, exist_ok=True)
+            with open(pstate, "w", encoding="utf-8") as psf:
+                psf.write(state_json)
 
-        if save_media or not os.path.exists(os.path.join(passets, "assets_index.json")):
-            _write_assets_dir(passets, active_presentation.get("media", {}), active_presentation.get("audio_data", {}))
-            for stale in (MEDIA_STORE_FILE, legacy_pmedia):
-                if os.path.exists(stale):
-                    try:
-                        os.remove(stale)
-                    except OSError:
-                        pass
+            if save_media or not os.path.exists(os.path.join(passets, "assets_index.json")):
+                _write_assets_dir(passets, active_presentation.get("media", {}), active_presentation.get("audio_data", {}))
+                for stale in (MEDIA_STORE_FILE, legacy_pmedia):
+                    if os.path.exists(stale):
+                        try:
+                            os.remove(stale)
+                        except OSError:
+                            pass
 
-        if active_presentation.get("slide_meta_list"):
-            idx = _load_projects_index()
-            idx["active_id"] = pid
-            entry = {
-                "id": pid,
-                "name": active_presentation["name"],
-                "slideCount": len(active_presentation["slide_meta_list"]),
-                "totalDurationSec": round(sum(float(s.get("studioDurationSec") or 5.0) for s in active_presentation["slide_meta_list"]), 1),
-                "updatedAt": int(time.time()),
-            }
-            existing = [p for p in idx.get("projects", []) if p.get("id") != pid and str(p.get("name", "")).strip().lower() != str(active_presentation["name"]).strip().lower()]
-            existing.insert(0, entry)
-            idx["projects"] = existing
-            _save_projects_index(idx)
+            if active_presentation.get("slide_meta_list"):
+                idx = _load_projects_index()
+                idx["active_id"] = pid
+                entry = {
+                    "id": pid,
+                    "name": active_presentation["name"],
+                    "slideCount": len(active_presentation["slide_meta_list"]),
+                    "totalDurationSec": round(sum(float(s.get("studioDurationSec") or 5.0) for s in active_presentation["slide_meta_list"]), 1),
+                    "updatedAt": int(time.time()),
+                }
+                existing = [p for p in idx.get("projects", []) if p.get("id") != pid and str(p.get("name", "")).strip().lower() != str(active_presentation["name"]).strip().lower()]
+                existing.insert(0, entry)
+                idx["projects"] = existing
+                _save_projects_index(idx)
     except Exception as e:
         log_error(f"Could not save studio state: {e}")
 
@@ -1090,7 +1172,7 @@ def api_studio_add_audio():
     if not raw_bytes:
         return Response("Empty audio file.", status=400)
 
-    audio_key = f"audio_{slide_idx}_{trigger_step if trigger_step is not None else step_idx}_{int(time.time() * 1000)}"
+    audio_key = f"audio_{slide_idx}_{trigger_step if trigger_step is not None else step_idx}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
     ext = os.path.splitext(audio_file.filename)[1].lower()
     mime = "audio/mpeg" if ext == ".mp3" else ("audio/wav" if ext == ".wav" else "audio/mp4")
     b64_str = base64.b64encode(raw_bytes).decode("ascii")
@@ -1120,8 +1202,78 @@ def api_studio_add_audio():
     }
     slides[slide_idx].setdefault("audioCues", []).append(cue)
 
-    _save_studio_state(save_media=True)
+    _upsert_audio_asset_file(audio_key, mime, raw_bytes)
+    _schedule_studio_state_save(dirty=True)
     return jsonify({"status": "success", "cue": cue})
+
+
+@app.route('/api/studio/audio/batch', methods=['POST'])
+def api_studio_add_audio_batch():
+    _load_persisted_state()
+    slides = active_presentation.get("slide_meta_list", [])
+    if not slides:
+        return Response("No active presentation loaded.", status=400)
+
+    files = request.files.getlist("files")
+    if not files:
+        return Response("No audio files uploaded.", status=400)
+
+    try:
+        slide_idx = int(request.form.get("slideIndex", 0))
+        step_idx = int(request.form.get("stepIndex", 0))
+        delay_ms = max(0, int(float(request.form.get("delayMs", 0) or 0)))
+        across_slides = str(request.form.get("acrossSlides", "true")).lower() in ("1", "true", "yes", "on")
+        durations_raw = request.form.get("durations", "[]")
+        durations = json.loads(durations_raw) if durations_raw else []
+    except (ValueError, TypeError):
+        return Response("Invalid batch parameters.", status=400)
+
+    if slide_idx < 0 or slide_idx >= len(slides):
+        return Response("Invalid slide index.", status=400)
+
+    cues_out = []
+    asset_items = []
+    now_ms = int(time.time() * 1000)
+    for i, audio_file in enumerate(files):
+        if not audio_file or not audio_file.filename:
+            continue
+        raw_bytes = audio_file.read()
+        if not raw_bytes:
+            continue
+        dur_sec = 5.0
+        if i < len(durations):
+            try:
+                dur_sec = max(0.2, float(durations[i] or 5.0))
+            except (TypeError, ValueError):
+                dur_sec = 5.0
+        audio_key = f"audio_{slide_idx}_{step_idx}_{now_ms}_{uuid.uuid4().hex[:6]}"
+        ext = os.path.splitext(audio_file.filename)[1].lower()
+        mime = "audio/mpeg" if ext == ".mp3" else ("audio/wav" if ext == ".wav" else "audio/mp4")
+        b64_str = base64.b64encode(raw_bytes).decode("ascii")
+        active_presentation["audio_data"][audio_key] = f"data:{mime};base64,{b64_str}"
+        cue = {
+            "audioKey": audio_key,
+            "step": step_idx,
+            "triggerStep": None,
+            "delayMs": delay_ms,
+            "trimStartSec": 0.0,
+            "durationSec": round(dur_sec, 2),
+            "volume": 1.0,
+            "acrossSlides": across_slides,
+            "endSlide": None,
+            "loop": False,
+            "label": os.path.basename(audio_file.filename),
+        }
+        slides[slide_idx].setdefault("audioCues", []).append(cue)
+        cues_out.append(cue)
+        asset_items.append((audio_key, mime, raw_bytes))
+
+    if not cues_out:
+        return Response("No valid audio files uploaded.", status=400)
+
+    _upsert_audio_batch_files(asset_items)
+    _schedule_studio_state_save(dirty=True)
+    return jsonify({"status": "success", "cues": cues_out})
 
 
 @app.route('/api/studio/audio/<audio_key>', methods=['PATCH'])
@@ -1245,7 +1397,8 @@ def api_studio_delete_audio(audio_key):
     if not removed:
         return Response("Audio cue not found.", status=404)
 
-    _save_studio_state(save_media=True)
+    _delete_audio_asset_file(audio_key)
+    _schedule_studio_state_save(dirty=True)
     return jsonify({"status": "success"})
 
 
@@ -1320,4 +1473,4 @@ def handle_download_scorm():
 
 if __name__ == "__main__":
     log_success(f"Python Conversion Studio starting on port {PORT}...")
-    app.run(host='0.0.0.0', port=PORT)
+    app.run(host='0.0.0.0', port=PORT, threaded=True)

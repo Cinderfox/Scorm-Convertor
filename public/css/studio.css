@@ -1557,3 +1557,42 @@ label.prop-field {
     border-radius: 6px;
     border: 1px solid var(--border);
   }
+
+  .a-clip.is-pending {
+    border-style: dashed;
+    opacity: 0.85;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      rgba(20, 184, 166, 0.12) 25%,
+      rgba(20, 184, 166, 0.28) 50%,
+      rgba(20, 184, 166, 0.12) 75%
+    );
+    background-size: 200% 100%;
+    animation: studioShimmer 1.2s ease-in-out infinite;
+  }
+
+  .a-clip-spinner {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid rgba(94, 234, 212, 0.35);
+    border-top-color: var(--audio-text);
+    border-radius: 50%;
+    animation: aClipSpin 0.7s linear infinite;
+    vertical-align: -1px;
+    margin-right: 4px;
+  }
+
+  @keyframes aClipSpin {
+    to { transform: rotate(360deg); }
+  }
+
+  .a-marquee-box {
+    position: absolute;
+    border: 1.5px dashed var(--audio-border);
+    background: rgba(20, 184, 166, 0.14);
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 25;
+  }

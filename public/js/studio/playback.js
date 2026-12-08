@@ -39,15 +39,29 @@ function pauseStudioPlayback() {
   stopPreviewAudio();
 }
 
-async function deleteAudioClip(audioKey) {
-  stopPreviewAudioKey(audioKey);
-  const r = await fetch(`/api/studio/audio/${encodeURIComponent(audioKey)}`, { method: 'DELETE' });
-  if (r.ok) {
-    studioState.slides.forEach(s => { s.audioCues = (s.audioCues || []).filter(c => c.audioKey !== audioKey); });
-    if (selectedAudioKey === audioKey) selectedAudioKey = null;
-    showToast('Audio clip removed');
-    renderAll();
+function deleteAudioClipsInstant(keys) {
+  const list = Array.isArray(keys) ? keys.filter(Boolean) : [keys].filter(Boolean);
+  if (!list.length) return;
+  const delSet = new Set(list);
+  list.forEach(k => stopPreviewAudioKey(k));
+  studioState.slides.forEach(s => {
+    s.audioCues = (s.audioCues || []).filter(c => !delSet.has(c.audioKey));
+  });
+  if (selectedAudioKeys && selectedAudioKeys.size) {
+    list.forEach(k => selectedAudioKeys.delete(k));
+    selectedAudioKey = selectedAudioKeys.size ? Array.from(selectedAudioKeys)[0] : null;
+  } else if (delSet.has(selectedAudioKey)) {
+    selectedAudioKey = null;
   }
+  showToast(list.length > 1 ? `${list.length} audio clips removed` : 'Audio clip removed');
+  renderAll();
+  list.forEach(k => {
+    fetch(`/api/studio/audio/${encodeURIComponent(k)}`, { method: 'DELETE' }).catch(() => {});
+  });
+}
+
+async function deleteAudioClip(audioKey) {
+  deleteAudioClipsInstant([audioKey]);
 }
 window.addEventListener('click', () => {
   const menu = document.getElementById('audio-ctx-menu');
@@ -245,18 +259,10 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     stopPreviewAudio();
     scrubTo(playheadSec + (e.shiftKey ? 0.5 : 2.0));
-  } else if ((e.code === 'Delete' || e.code === 'Backspace') && selectedAudioKey) {
+  } else if ((e.code === 'Delete' || e.code === 'Backspace') && (selectedAudioKeys.size > 0 || selectedAudioKey)) {
     e.preventDefault();
-    const k = selectedAudioKey;
-    stopPreviewAudioKey(k);
-    fetch(`/api/studio/audio/${encodeURIComponent(k)}`, { method: 'DELETE' }).then(r => {
-      if (r.ok) {
-        studioState.slides.forEach(s => { s.audioCues = (s.audioCues || []).filter(c => c.audioKey !== k); });
-        selectedAudioKey = null;
-        showToast('Audio clip removed');
-        renderAll();
-      }
-    });
+    const keysToDel = selectedAudioKeys.size > 0 ? Array.from(selectedAudioKeys) : [selectedAudioKey];
+    deleteAudioClipsInstant(keysToDel);
   }
 });
 document.getElementById('btn-prev-step').onclick = () => {
@@ -288,51 +294,147 @@ if (_zoomSliderEl) {
   };
 }
 
-// Upload MP3 at a given timeline timestamp (detects real MP3 duration!)
-async function attachAudioFileAt(file, targetSec) {
-  if (!file) return;
+// Trackpad pinch-in / pinch-out (and Ctrl+wheel) to zoom timeline anchored at cursor
+const _tlScrollEl = document.getElementById('timeline-scroll');
+if (_tlScrollEl) {
+  _tlScrollEl.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const rect = _tlScrollEl.getBoundingClientRect();
+    const cursorOffsetX = e.clientX - rect.left;
+    const cursorTimeSec = (_tlScrollEl.scrollLeft + cursorOffsetX) / pxPerSec;
+    const factor = Math.exp(-e.deltaY * 0.008);
+    const nextPx = Math.min(120, Math.max(25, Math.round(pxPerSec * factor * 10) / 10));
+    if (Math.abs(nextPx - pxPerSec) < 0.05) return;
+    pxPerSec = nextPx;
+    if (_zoomSliderEl) {
+      _zoomSliderEl.value = String(Math.round(pxPerSec));
+      const min = Number(_zoomSliderEl.min) || 25;
+      const max = Number(_zoomSliderEl.max) || 120;
+      const pct = ((pxPerSec - min) / (max - min)) * 100;
+      _zoomSliderEl.style.setProperty('--pct', `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`);
+    }
+    renderTimeline();
+    _tlScrollEl.scrollLeft = Math.max(0, cursorTimeSec * pxPerSec - cursorOffsetX);
+  }, { passive: false });
+}
+
+let _pendingAudioUploads = 0;
+function _syncAddAudioBtnUI() {
+  const btn = document.getElementById('btn-add-mp3');
+  if (!btn) return;
+  if (_pendingAudioUploads > 0) {
+    btn.innerHTML = `<span class="a-clip-spinner"></span>Adding ${_pendingAudioUploads}…`;
+  } else {
+    btn.textContent = '+ Add';
+  }
+}
+
+// Upload 1 or more MP3s at a given timeline timestamp in a single batch
+async function attachAudioFilesAt(filesInput, targetSec) {
+  const files = Array.isArray(filesInput) ? filesInput.filter(Boolean) : [filesInput].filter(Boolean);
+  if (!files.length) return;
+  _pendingAudioUploads += files.length;
+  _syncAddAudioBtnUI();
+
   const loc = timeToSlideOffset(targetSec);
-  const ranges = getSlideRanges();
-  const slideEnd = ranges[loc.slideIndex]?.end || (targetSec + 5);
-
-  const detectedDur = await new Promise(resolve => {
-    const objUrl = URL.createObjectURL(file);
-    const probe = new Audio(objUrl);
-    probe.addEventListener('loadedmetadata', () => {
-      const d = isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 5.0;
-      URL.revokeObjectURL(objUrl);
-      resolve(d);
-    });
-    probe.addEventListener('error', () => {
-      URL.revokeObjectURL(objUrl);
-      resolve(5.0);
-    });
-  });
-
   const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
   const stepBaseSec = times[loc.stepIndex] || 0;
   const delayAfterStepMs = Math.max(0, Math.round((loc.offsetSec - stepBaseSec) * 1000));
-
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('slideIndex', String(loc.slideIndex));
-  fd.append('stepIndex', String(loc.stepIndex));
-  fd.append('delayMs', String(delayAfterStepMs));
-  fd.append('durationSec', String(detectedDur.toFixed(2)));
-  fd.append('acrossSlides', 'true');
-
-  showToast(`Adding ${file.name}...`);
-  const res = await fetch('/api/studio/audio', { method: 'POST', body: fd });
-  if (!res.ok) {
-    showToast('Error: ' + await res.text());
-    return;
-  }
-  const data = await res.json();
-  selectedAudioKey = data.cue.audioKey;
   studioState.slides[loc.slideIndex].audioCues = studioState.slides[loc.slideIndex].audioCues || [];
-  studioState.slides[loc.slideIndex].audioCues.push(data.cue);
-  showToast(`Added ${file.name} at ${fmtTime(targetSec)}`);
+  const cues = studioState.slides[loc.slideIndex].audioCues;
+
+  const pendingItems = files.map((file, i) => {
+    const tempKey = `__pending_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`;
+    const cue = {
+      audioKey: tempKey,
+      _pending: true,
+      step: loc.stepIndex,
+      triggerStep: null,
+      delayMs: delayAfterStepMs,
+      trimStartSec: 0,
+      durationSec: 5.0,
+      volume: 1.0,
+      acrossSlides: true,
+      endSlide: null,
+      loop: false,
+      label: file.name,
+    };
+    cues.push(cue);
+    return { file, tempKey, cue };
+  });
   renderAll();
+
+  try {
+    const durations = await Promise.all(files.map(file => new Promise(resolve => {
+      const objUrl = URL.createObjectURL(file);
+      const probe = new Audio(objUrl);
+      probe.addEventListener('loadedmetadata', () => {
+        const d = isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 5.0;
+        URL.revokeObjectURL(objUrl);
+        resolve(d);
+      });
+      probe.addEventListener('error', () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(5.0);
+      });
+    })));
+    pendingItems.forEach((it, idx) => { it.cue.durationSec = durations[idx]; });
+    renderTimeline();
+
+    const fd = new FormData();
+    files.forEach(file => fd.append('files', file));
+    fd.append('slideIndex', String(loc.slideIndex));
+    fd.append('stepIndex', String(loc.stepIndex));
+    fd.append('delayMs', String(delayAfterStepMs));
+    fd.append('durations', JSON.stringify(durations.map(d => Number(d.toFixed(2)))));
+    fd.append('acrossSlides', 'true');
+
+    const res = await fetch('/api/studio/audio/batch', { method: 'POST', body: fd });
+    if (!res.ok) {
+      pendingItems.forEach(it => {
+        const idx = cues.indexOf(it.cue);
+        if (idx >= 0) cues.splice(idx, 1);
+      });
+      showToast('Error: ' + await res.text());
+      renderAll();
+      return;
+    }
+    const data = await res.json();
+    const addedCues = data.cues || [];
+    pendingItems.forEach((it, idx) => {
+      const realCue = addedCues[idx];
+      const pIdx = cues.indexOf(it.cue);
+      if (realCue) {
+        if (typeof audioLaneMemory !== 'undefined' && audioLaneMemory.has(it.tempKey)) {
+          audioLaneMemory.set(realCue.audioKey, audioLaneMemory.get(it.tempKey));
+          audioLaneMemory.delete(it.tempKey);
+        }
+        if (typeof cacheWaveformFromFile === 'function') {
+          cacheWaveformFromFile(realCue.audioKey, it.file);
+        }
+        if (pIdx >= 0) cues[pIdx] = realCue;
+        else cues.push(realCue);
+      } else if (pIdx >= 0) {
+        cues.splice(pIdx, 1);
+      }
+    });
+    if (addedCues.length) {
+      selectSingleAudio(addedCues[addedCues.length - 1].audioKey);
+      showToast(addedCues.length > 1 ? `Added ${addedCues.length} audio files at ${fmtTime(targetSec)}` : `Added ${addedCues[0].label} at ${fmtTime(targetSec)}`);
+    }
+    renderAll();
+  } catch (_) {
+    pendingItems.forEach(it => {
+      const idx = cues.indexOf(it.cue);
+      if (idx >= 0) cues.splice(idx, 1);
+    });
+    renderAll();
+    showToast('Error uploading audio');
+  } finally {
+    _pendingAudioUploads = Math.max(0, _pendingAudioUploads - files.length);
+    _syncAddAudioBtnUI();
+  }
 }
 
 // Track A1 "+ Add" button
@@ -343,9 +445,7 @@ if (btnAddMp3 && picker) {
   picker.onchange = async () => {
     const files = Array.from(picker.files || []);
     picker.value = '';
-    for (const f of files) {
-      await attachAudioFileAt(f, playheadSec);
-    }
+    if (files.length) await attachAudioFilesAt(files, playheadSec);
   };
 }
 
@@ -363,9 +463,7 @@ tCanvasEl.ondrop = async (e) => {
   if (!files.length) return;
   const rect = tCanvasEl.getBoundingClientRect();
   const dropSec = Math.max(0, (e.clientX - rect.left) / pxPerSec);
-  for (const f of files) {
-    await attachAudioFileAt(f, dropSec);
-  }
+  await attachAudioFilesAt(files, dropSec);
 };
 
 loadState();

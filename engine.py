@@ -5409,8 +5409,8 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
             flags=re.DOTALL
         )
         scorm_html = re.sub(
-            r'const\s+imageData\s*=\s*\{.*?\};\s*const\s+audioData',
-            lambda m: f'const imageData = {js_safe_json(scorm_images)};\n    const audioData',
+            r'const\s+imageData\s*=\s*\{.*?\};\s*const\s+playerSettings',
+            lambda m: f'const imageData = {js_safe_json(scorm_images)};\n    const playerSettings',
             scorm_html,
             flags=re.DOTALL
         )
