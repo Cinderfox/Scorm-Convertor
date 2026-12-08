@@ -51,7 +51,81 @@ def _find_app_browser():
     return next((c for c in candidates if c and os.path.exists(c)), None)
 
 
+_SINGLE_INSTANCE_PORT = 48955
+_instance_lock_sock = None
+
+
+def _focus_existing_window():
+    try:
+        import webview
+        for w in list(getattr(webview, "windows", []) or []):
+            try:
+                w.restore()
+            except Exception:
+                pass
+            try:
+                w.show()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.FindWindowW(None, "SCORM Studio")
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+
+def _acquire_single_instance_lock():
+    """Ensure only one SCORM Studio desktop instance runs; signal existing instance to focus."""
+    global _instance_lock_sock
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        except Exception:
+            pass
+    try:
+        sock.bind(("127.0.0.1", _SINGLE_INSTANCE_PORT))
+        sock.listen(4)
+        _instance_lock_sock = sock
+    except OSError:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        try:
+            with socket.create_connection(("127.0.0.1", _SINGLE_INSTANCE_PORT), timeout=1.5) as client:
+                client.sendall(b"FOCUS\n")
+        except Exception:
+            pass
+        return False
+
+    def _listen():
+        while True:
+            try:
+                conn, _ = sock.accept()
+                try:
+                    data = conn.recv(64)
+                    if b"FOCUS" in data:
+                        _focus_existing_window()
+                finally:
+                    conn.close()
+            except OSError:
+                break
+
+    t = threading.Thread(target=_listen, daemon=True)
+    t.start()
+    return True
+
+
 def launch_desktop_studio():
+    if not _acquire_single_instance_lock():
+        return
     port = _find_free_port()
     url = f"http://127.0.0.1:{port}/"
 
