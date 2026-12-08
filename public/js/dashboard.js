@@ -431,18 +431,74 @@ function renderProjectsHub(filter = '') {
   });
 }
 
+function showHubLoadingSkeleton() {
+  const hero = document.getElementById('dash-hero');
+  const otherSec = document.getElementById('dash-other-section');
+  const grid = document.getElementById('projects-grid');
+  const empty = document.getElementById('projects-empty');
+  if (empty) empty.style.display = 'none';
+  if (otherSec) otherSec.style.display = '';
+  ['kpi-projects', 'kpi-slides', 'kpi-duration'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add('is-loading', 'sk-shimmer');
+  });
+  if (hero) {
+    hero.classList.add('is-loading');
+    hero.style.display = 'grid';
+    hero.innerHTML = `
+      <div class="sk-hero-thumb sk-shimmer"></div>
+      <div class="dash-hero-info">
+        <div class="sk-pill sk-shimmer"></div>
+        <div class="sk-line sk-shimmer" style="height:24px;width:68%;"></div>
+        <div class="sk-line sk-shimmer" style="width:45%;"></div>
+        <div style="display:flex;gap:10px;margin-top:6px;">
+          <div class="sk-btn sk-shimmer"></div>
+          <div class="sk-btn sk-shimmer" style="width:104px;"></div>
+        </div>
+      </div>
+    `;
+  }
+  if (grid) {
+    grid.innerHTML = Array.from({ length: 3 }, () => `
+      <div class="project-card-sk" aria-hidden="true">
+        <div class="project-card-sk-thumb sk-shimmer"></div>
+        <div class="project-card-sk-body">
+          <div class="sk-line sk-shimmer" style="width:72%;height:15px;"></div>
+          <div style="display:flex;gap:8px;">
+            <div class="sk-line sk-shimmer" style="width:60px;height:11px;"></div>
+            <div class="sk-line sk-shimmer" style="width:52px;height:11px;"></div>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+}
+
+function clearHubLoadingSkeleton() {
+  const hero = document.getElementById('dash-hero');
+  if (hero) hero.classList.remove('is-loading');
+  ['kpi-projects', 'kpi-slides', 'kpi-duration'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove('is-loading', 'sk-shimmer');
+  });
+}
+
 async function loadProjectsHub() {
+  showHubLoadingSkeleton();
   try {
     const r = await fetch('/api/studio/projects');
-    if (!r.ok) return;
+    if (!r.ok) { clearHubLoadingSkeleton(); return; }
     const data = await r.json();
     _hubProjects = data.projects || [];
     _hubActiveId = data.activeId || '';
+    clearHubLoadingSkeleton();
     const openBtn = document.getElementById('btn-open-studio');
     if (openBtn && _hubProjects.length) openBtn.style.display = 'inline-flex';
     const searchEl = document.getElementById('project-search');
     renderProjectsHub(searchEl ? searchEl.value : '');
-  } catch (_) { }
+  } catch (_) {
+    clearHubLoadingSkeleton();
+  }
 }
 
 (function initHubControls() {

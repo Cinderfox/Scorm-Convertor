@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -647,6 +647,8 @@ def api_studio_state():
             "requireAllClicks": s.get("requireAllClicks"),
             "isQuiz": bool(s.get("isQuiz", False)),
             "correctTriggers": s.get("correctTriggers", []),
+            "tocTitle": s.get("tocTitle", ""),
+            "tocLevel": (1 if s.get("tocLevel") == "child" else (0 if s.get("tocLevel") in (None, "", "topic") else max(0, int(s.get("tocLevel") or 0)))),
             "transition": s.get("transition", {"type": "none", "dur": 600}),
         })
     return jsonify({
@@ -986,6 +988,19 @@ def api_studio_update_slide(slide_idx):
         slides[slide_idx]["isQuiz"] = bool(payload["isQuiz"])
     if "correctTriggers" in payload and isinstance(payload["correctTriggers"], list):
         slides[slide_idx]["correctTriggers"] = [int(x) for x in payload["correctTriggers"] if str(x).isdigit()]
+    if "tocTitle" in payload:
+        slides[slide_idx]["tocTitle"] = str(payload["tocTitle"] or "").strip()[:120]
+    if "tocLevel" in payload:
+        raw_lvl = payload["tocLevel"]
+        if raw_lvl == "child":
+            slides[slide_idx]["tocLevel"] = 1
+        elif raw_lvl in ("topic", "", None):
+            slides[slide_idx]["tocLevel"] = 0
+        else:
+            try:
+                slides[slide_idx]["tocLevel"] = max(0, int(raw_lvl))
+            except (TypeError, ValueError):
+                pass
     _save_studio_state()
     return jsonify({
         "status": "success",
@@ -994,7 +1009,36 @@ def api_studio_update_slide(slide_idx):
         "requireAllClicks": slides[slide_idx].get("requireAllClicks"),
         "isQuiz": bool(slides[slide_idx].get("isQuiz", False)),
         "correctTriggers": slides[slide_idx].get("correctTriggers", []),
+        "tocTitle": slides[slide_idx].get("tocTitle", ""),
+        "tocLevel": slides[slide_idx].get("tocLevel", 0),
     })
+
+
+@app.route('/api/studio/toc', methods=['POST'])
+def api_studio_save_toc():
+    _load_persisted_state()
+    slides = active_presentation.get("slide_meta_list", [])
+    payload = request.get_json(silent=True) or {}
+    items = payload.get("items") or []
+    for item in items:
+        try:
+            idx = int(item.get("index", -1))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < len(slides):
+            slides[idx]["tocTitle"] = str(item.get("tocTitle") or "").strip()[:120]
+            lvl = item.get("tocLevel")
+            if lvl == "child":
+                slides[idx]["tocLevel"] = 1
+            elif lvl in ("topic", "", None):
+                slides[idx]["tocLevel"] = 0
+            else:
+                try:
+                    slides[idx]["tocLevel"] = max(0, int(lvl))
+                except (TypeError, ValueError):
+                    slides[idx]["tocLevel"] = 0
+    _save_studio_state()
+    return jsonify({"status": "success", "count": len(items)})
 
 
 @app.route('/api/studio/slide/<int:slide_idx>/step/<int:step_idx>', methods=['GET'])

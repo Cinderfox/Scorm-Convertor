@@ -60,9 +60,14 @@ ppt-to-html/
 # Install web dependencies
 pip install -r requirements.txt
 
-# Start the server
+# Start the server (port 8095)
 python app.py
+
+# Or with hot reload (debug mode) on port 8095:
+.venv\Scripts\python.exe -m flask --app app run --host 0.0.0.0 --port 8095 --debug
 ```
+
+(`--debug` enables the Werkzeug reloader for Python changes; edits to static files under `public/` only require a browser refresh.)
 
 Open `http://localhost:8095` in your browser:
 - `/` — Upload `.pptx` and convert.

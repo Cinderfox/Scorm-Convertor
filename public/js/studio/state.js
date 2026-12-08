@@ -216,6 +216,7 @@ function wireHeaderProjectAndPreviewControls() {
   if (prevBtn && modal && frame && !prevBtn._wired) {
     prevBtn._wired = true;
     prevBtn.onclick = () => {
+      if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
       frame.src = '/preview?t=' + Date.now();
       modal.style.display = 'flex';
     };
@@ -224,6 +225,7 @@ function wireHeaderProjectAndPreviewControls() {
     });
     frame.addEventListener('load', () => {
       try {
+        frame.contentWindow?.focus?.();
         frame.contentWindow?.document?.addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape') closePreviewModal();
         });
@@ -285,7 +287,66 @@ function wireHeaderProjectAndPreviewControls() {
   }
 }
 
+function showStudioLoadingSkeleton() {
+  const empty = document.getElementById('empty-state');
+  const shell = document.getElementById('editor-shell');
+  if (empty) empty.style.display = 'none';
+  if (shell) shell.style.display = 'flex';
+  const titleEl = document.getElementById('deck-title');
+  if (titleEl) titleEl.textContent = 'Loading…';
+
+  const bin = document.getElementById('slide-bin-list');
+  if (bin) {
+    bin.innerHTML = Array.from({ length: 4 }, () => `
+      <div class="sk-slide-card" aria-hidden="true">
+        <div class="sk-shimmer" style="width:100%;aspect-ratio:16/9;"></div>
+        <div class="sk-shimmer" style="width:55%;height:11px;"></div>
+      </div>
+    `).join('');
+  }
+  const stage = document.getElementById('monitor-stage');
+  if (stage) {
+    stage.style.display = 'flex';
+    stage.style.alignItems = 'center';
+    stage.style.justifyContent = 'center';
+    stage.innerHTML = '<div class="sk-monitor-box sk-shimmer" aria-hidden="true"></div>';
+  }
+  const insp = document.getElementById('inspector-body');
+  if (insp) {
+    insp.innerHTML = `
+      <div class="prop-group" aria-hidden="true">
+        <div class="sk-shimmer" style="width:48%;height:13px;"></div>
+        <div class="sk-shimmer" style="width:100%;height:32px;"></div>
+        <div style="display:flex;gap:6px;">
+          <div class="sk-shimmer" style="flex:1;height:26px;"></div>
+          <div class="sk-shimmer" style="flex:1;height:26px;"></div>
+          <div class="sk-shimmer" style="flex:1;height:26px;"></div>
+        </div>
+        <div class="sk-shimmer" style="width:100%;height:34px;margin-top:4px;"></div>
+      </div>
+    `;
+  }
+  const vLane = document.getElementById('video-lane');
+  if (vLane) {
+    vLane.innerHTML = `
+      <div class="sk-track-clip sk-shimmer" style="left:0;width:220px;"></div>
+      <div class="sk-track-clip sk-shimmer" style="left:226px;width:190px;"></div>
+      <div class="sk-track-clip sk-shimmer" style="left:422px;width:210px;"></div>
+    `;
+  }
+  const aLane = document.getElementById('audio-lane');
+  if (aLane) {
+    aLane.innerHTML = `
+      <div class="sk-track-clip sk-shimmer" style="left:12px;width:180px;"></div>
+      <div class="sk-track-clip sk-shimmer" style="left:240px;width:230px;"></div>
+    `;
+  }
+}
+
 async function loadState() {
+  if (!studioState || !studioState.hasDeck) {
+    showStudioLoadingSkeleton();
+  }
   const res = await fetch('/api/studio/state');
   studioState = await res.json();
   wireHeaderProjectAndPreviewControls();
@@ -296,6 +357,13 @@ async function loadState() {
     document.getElementById('empty-state').style.display = 'flex';
     document.getElementById('editor-shell').style.display = 'none';
     return;
+  }
+
+  const stage = document.getElementById('monitor-stage');
+  if (stage) {
+    stage.style.display = '';
+    stage.style.alignItems = '';
+    stage.style.justifyContent = '';
   }
 
   document.getElementById('deck-title').textContent = studioState.name;

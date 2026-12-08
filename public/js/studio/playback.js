@@ -226,6 +226,14 @@ document.getElementById('btn-play').onclick = togglePlay;
 document.addEventListener('keydown', (e) => {
   const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const lpModal = document.getElementById('learner-preview-modal');
+  if (lpModal && lpModal.style.display && lpModal.style.display !== 'none') {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      try { document.getElementById('learner-preview-frame')?.contentWindow?.togglePlayPause?.(); } catch (_) {}
+    }
+    return;
+  }
   if (e.code === 'Space') {
     e.preventDefault();
     togglePlay();
@@ -264,10 +272,21 @@ document.getElementById('btn-next-step').onclick = () => {
   if (ranges[target]) scrubTo(ranges[target].start);
 };
 
-document.getElementById('zoom-slider').oninput = (e) => {
-  pxPerSec = Number(e.target.value);
-  renderTimeline();
-};
+const _zoomSliderEl = document.getElementById('zoom-slider');
+if (_zoomSliderEl) {
+  const _syncZoomPct = () => {
+    const min = Number(_zoomSliderEl.min) || 25;
+    const max = Number(_zoomSliderEl.max) || 120;
+    const pct = ((Number(_zoomSliderEl.value) - min) / (max - min)) * 100;
+    _zoomSliderEl.style.setProperty('--pct', `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`);
+  };
+  _syncZoomPct();
+  _zoomSliderEl.oninput = (e) => {
+    pxPerSec = Number(e.target.value);
+    _syncZoomPct();
+    renderTimeline();
+  };
+}
 
 // Upload MP3 at a given timeline timestamp (detects real MP3 duration!)
 async function attachAudioFileAt(file, targetSec) {

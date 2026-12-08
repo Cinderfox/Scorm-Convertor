@@ -78,7 +78,6 @@ B2B_MIN_STEP_INTERVAL_MS = 120      # never flip steps faster than this
 B2B_MIN_FADE_MS = 150
 B2B_MAX_FADE_MS = 2000
 B2B_MAX_STEPS_PER_SLIDE = 80        # beyond this, staggered sub-steps are merged
-B2B_MAX_INTERACTIVE_PER_SLIDE = 120
 B2B_SUBSTEP_MERGE_MS = (200, 400, 800, 1600, 10 ** 9)
 
 
@@ -771,10 +770,6 @@ def _assemble_anim_info(main_effects, interactive=None, extras=None, text_link_b
             step_intervals = [0]
             step_durations = [0]
             linear_steps_count = 1
-    if len(interactive_effects) > B2B_MAX_INTERACTIVE_PER_SLIDE:
-        _b2b_log(f"A slide has {len(interactive_effects)} click-to-reveal triggers; only the first "
-                 f"{B2B_MAX_INTERACTIVE_PER_SLIDE} are kept.")
-        interactive_effects = dict(list(interactive_effects.items())[:B2B_MAX_INTERACTIVE_PER_SLIDE])
 
     interactive_triggers = {tid: [e[0] for e in effs] for tid, effs in interactive_effects.items()}
     trigger_map = {}
@@ -2277,6 +2272,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     /* ── Bottom control bar ── */
     .control-bar {
+      position: relative;
       height: 52px;
       background-color: #e2e8f0;
       border-top: 1px solid #cbd5e1;
@@ -2332,22 +2328,61 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
     .nav-btn svg { width: 18px; height: 18px; fill: currentColor; }
     .module-progress-bar {
-
       position: relative;
       width: 100%;
       height: 4px;
-      background: #cbd5e1;
+      background: rgba(148, 163, 184, 0.35);
       flex-shrink: 0;
-      transition: height 0.12s ease;
+      cursor: pointer;
+      touch-action: none;
+      z-index: 95;
+      transition: height 0.14s ease, background 0.14s ease;
     }
-    .module-progress-bar:hover {
+    .module-progress-bar::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: -7px;
+      bottom: -7px;
+      z-index: 1;
+    }
+    .module-progress-bar:hover,
+    .module-progress-bar.scrubbing {
       height: 6px;
+      background: rgba(148, 163, 184, 0.5);
     }
     .module-progress-fill {
+      position: relative;
       height: 100%;
       width: 0%;
-      background: linear-gradient(90deg, #2563eb, #0ea5e9);
+      background: linear-gradient(90deg, #3b82f6 0%, #06b6d4 100%);
+      box-shadow: 0 0 8px rgba(59, 130, 246, 0.35);
+      border-radius: 0 999px 999px 0;
       transition: width 0.08s linear;
+    }
+    .module-progress-bar.scrubbing .module-progress-fill {
+      transition: none;
+    }
+    .module-progress-fill::after {
+      content: '';
+      position: absolute;
+      right: -6px;
+      top: 50%;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2.5px solid #2563eb;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
+      transform: translateY(-50%) scale(0);
+      transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+      z-index: 2;
+    }
+    .module-progress-bar:hover .module-progress-fill::after,
+    .module-progress-bar.scrubbing .module-progress-fill::after {
+      transform: translateY(-50%) scale(1);
     }
     [data-tip] { position: relative; }
     [data-tip]::after {
@@ -2407,6 +2442,87 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
     .fullscreen-btn:hover { background-color: #cbd5e1; color: #0f172a; }
     .fullscreen-btn svg { width: 20px; height: 20px; fill: currentColor; }
+
+    .vol-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px 2px 3px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.06);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+    }
+    .vol-control .fullscreen-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+    }
+    .volume-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 68px;
+      height: 18px;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      cursor: pointer;
+      outline: none;
+    }
+    .volume-slider::-webkit-slider-runnable-track {
+      height: 4px;
+      border-radius: 999px;
+      background: linear-gradient(
+        to right,
+        #2563eb 0%,
+        #2563eb var(--vol-pct, 100%),
+        #cbd5e1 var(--vol-pct, 100%),
+        #cbd5e1 100%
+      );
+    }
+    .volume-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #2563eb;
+      margin-top: -4px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+      transition: transform 0.12s ease;
+    }
+    .volume-slider:hover::-webkit-slider-thumb,
+    .volume-slider:active::-webkit-slider-thumb {
+      transform: scale(1.16);
+    }
+    .volume-slider::-moz-range-track {
+      height: 4px;
+      border-radius: 999px;
+      background: #cbd5e1;
+    }
+    .volume-slider::-moz-range-progress {
+      height: 4px;
+      border-radius: 999px;
+      background: #2563eb;
+    }
+    .volume-slider::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #2563eb;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+    }
+    .volume-pct {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #334155;
+      font-variant-numeric: tabular-nums;
+      min-width: 28px;
+      text-align: right;
+      line-height: 1;
+      user-select: none;
+    }
 
     .slide-title-bar {
       font-size: 0.82rem;
@@ -2509,7 +2625,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       padding: 8px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 0;
       scrollbar-width: thin;
       scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
     }
@@ -2518,13 +2634,15 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     .toc-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.55); border-radius: 999px; }
     .toc-list::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.8); }
     .toc-item {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 8px 10px;
+      gap: 6px;
+      min-height: 34px;
+      padding: 0 10px 0 0;
       border-radius: 6px;
-      border: 1px solid transparent;
+      border: none;
       background: transparent;
       color: #334155;
       font-size: 0.82rem;
@@ -2533,7 +2651,55 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       cursor: pointer;
       width: 100%;
     }
+    .toc-item-title {
+      padding: 7px 0;
+    }
     .toc-item:hover { background: #f1f5f9; }
+    .toc-item.is-topic {
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .toc-item.is-child {
+      font-size: 0.77rem;
+      color: #475569;
+    }
+    .toc-graph {
+      position: relative;
+      align-self: stretch;
+      flex-shrink: 0;
+    }
+    .toc-thread-line {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: #64748b;
+      pointer-events: none;
+    }
+    .toc-thread-line.from-parent {
+      top: 74%;
+    }
+    .toc-thread-hook {
+      position: absolute;
+      top: 0;
+      height: 50%;
+      width: 10px;
+      box-sizing: border-box;
+      border-left: 1px solid #64748b;
+      border-bottom: 1px solid #64748b;
+      border-bottom-left-radius: 7px;
+      pointer-events: none;
+    }
+    .toc-item.locked {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+    .toc-item.locked:hover { background: transparent; }
+    .toc-lock {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
     .toc-item.active {
       background: #eff6ff;
       border-color: #bfdbfe;
@@ -2588,9 +2754,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     <!-- Middle row: slide viewport -->
     <div class="content-row">
-      <aside class="toc-drawer" id="toc-drawer" aria-label="Module slides">
+      <aside class="toc-drawer" id="toc-drawer" aria-label="Lesson slides">
         <div class="toc-header">
-          <span>Module Outline</span>
+          <span>Lesson Outline</span>
           <button class="fullscreen-btn" onclick="toggleTocDrawer()" style="width:24px;height:24px;" data-tip="Close Menu">
             <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
           </button>
@@ -2615,14 +2781,14 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     </div>
 
     <!-- Video-style full-width progress bar -->
-    <div class="module-progress-bar" id="module-progress-bar" aria-label="Module progress">
+    <div class="module-progress-bar" id="module-progress-bar" aria-label="Lesson progress">
       <div class="module-progress-fill" id="module-progress-fill"></div>
     </div>
 
     <!-- Bottom control bar -->
     <div class="control-bar">
       <div class="control-left">
-        <button class="fullscreen-btn" id="toc-btn" onclick="toggleTocDrawer()" data-tip="Module Outline" aria-label="Toggle Module Outline">
+        <button class="fullscreen-btn" id="toc-btn" onclick="toggleTocDrawer()" data-tip="Lesson Outline" aria-label="Toggle Lesson Outline">
           <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
         </button>
         <span class="slide-indicator" id="slide-indicator" aria-live="polite">01 / 01</span>
@@ -2648,10 +2814,14 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       <div class="control-right">
         <span class="lock-hint-pill" id="lock-hint-pill" aria-live="polite"></span>
         <button class="speed-btn" id="speed-btn" onclick="cyclePlaybackSpeed()" data-tip="Playback Speed" aria-label="Playback Speed" style="display:none;">1x</button>
-        <button class="fullscreen-btn" id="mute-btn" onclick="toggleMute()" data-tip="Mute Audio" aria-label="Mute or Unmute Audio">
-          <svg id="vol-on-icon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
-          <svg id="vol-off-icon" viewBox="0 0 24 24" style="display:none;"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
-        </button>
+        <div class="vol-control">
+          <button class="fullscreen-btn" id="mute-btn" onclick="toggleMute()" data-tip="Mute Audio" aria-label="Mute or Unmute Audio">
+            <svg id="vol-on-icon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+            <svg id="vol-off-icon" viewBox="0 0 24 24" style="display:none;"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+          </button>
+          <input type="range" id="volume-slider" class="volume-slider" min="0" max="1" step="0.05" value="1" style="--vol-pct:100%" oninput="setPlayerVolume(this.value)" aria-label="Volume" />
+          <span class="volume-pct" id="volume-pct">100%</span>
+        </div>
         <button class="fullscreen-btn" onclick="toggleFullscreen()" data-tip="Toggle Fullscreen" aria-label="Toggle Fullscreen">
           <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </button>
@@ -2672,6 +2842,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     const playerSettings = __PLAYER_SETTINGS_JSON__;
     const visitedSlidesSet = new Set();
     let isPlayerMuted = false;
+    let playerVolume = 1;
+    let lastNonZeroVolume = 1;
     let playbackSpeed = 1;
     const SPEED_STEPS = [1, 1.25, 1.5, 2];
 
@@ -2695,22 +2867,78 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     const activeAudioPlayers = [];
     const activeAudioTimers = [];
 
+    function _slideGlobalStartSec(slideIdx) {
+      let acc = 0;
+      for (let k = 0; k < slideIdx && k < slideMeta.length; k++) {
+        const m = slideMeta[k];
+        acc += (m && m.studioDurationSec && m.studioDurationSec > 0) ? Number(m.studioDurationSec) : 3.0;
+      }
+      return acc;
+    }
+
     function stopAllAudio(targetSlideIdx = null) {
       while (activeAudioTimers.length) {
         clearTimeout(activeAudioTimers.pop());
       }
+      const targetStartSec = (targetSlideIdx !== null) ? _slideGlobalStartSec(targetSlideIdx) : 0;
       for (let i = activeAudioPlayers.length - 1; i >= 0; i--) {
         const entry = activeAudioPlayers[i];
+        const spillsIntoTarget = entry.audio.loop || (entry.cueEndGlobalSec === Infinity) || (entry.cueEndGlobalSec > targetStartSec + 0.05);
         const keep = (
           targetSlideIdx !== null &&
           entry.acrossSlides &&
           targetSlideIdx >= entry.startSlide &&
           (entry.endSlide === null || targetSlideIdx <= entry.endSlide) &&
+          spillsIntoTarget &&
           !entry.audio.ended
         );
         if (!keep) {
+          if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
           try { entry.audio.pause(); entry.audio.currentTime = 0; } catch (e) {}
           activeAudioPlayers.splice(i, 1);
+        }
+      }
+    }
+
+    function pauseActiveAudio() {
+      activeAudioPlayers.forEach(entry => {
+        if (!entry || !entry.audio) return;
+        if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
+        if (!entry.audio.paused) {
+          entry.pausedByUser = true;
+          try { entry.audio.pause(); } catch (e) {}
+        }
+      });
+    }
+
+    function resumePausedAudio() {
+      activeAudioPlayers.forEach(entry => {
+        if (!entry || !entry.audio) return;
+        if (entry.pausedByUser && !entry.audio.ended) {
+          entry.pausedByUser = false;
+          const pr = entry.audio.play();
+          if (pr && pr.catch) pr.catch(() => {});
+        }
+      });
+    }
+
+    function stopNonLoopedAudio(atSlideEnd = false) {
+      while (activeAudioTimers.length) {
+        clearTimeout(activeAudioTimers.pop());
+      }
+      const curEndSec = _slideGlobalStartSec(currentSlide + 1);
+      for (let i = activeAudioPlayers.length - 1; i >= 0; i--) {
+        const entry = activeAudioPlayers[i];
+        if (!entry.audio.loop) {
+          const spillsNextSlide = atSlideEnd && entry.acrossSlides && (entry.cueEndGlobalSec === Infinity || entry.cueEndGlobalSec > curEndSec + 0.05);
+          if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
+          if (spillsNextSlide && !entry.audio.ended) {
+            entry.pausedByUser = true;
+            try { entry.audio.pause(); } catch (e) {}
+          } else {
+            try { entry.audio.pause(); entry.audio.currentTime = 0; } catch (e) {}
+            activeAudioPlayers.splice(i, 1);
+          }
         }
       }
     }
@@ -2754,19 +2982,28 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
           if (currentSlide !== slideIdx) return;
           try {
             const a = new Audio(src);
-            a.loop = !!cue.loop;
+            a.loop = false;
             a.muted = isPlayerMuted;
             a.playbackRate = playbackSpeed;
-            a.volume = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+            const baseVol = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+            a.volume = Math.min(1, Math.max(0, baseVol * playerVolume));
             const cropSec = Number(cue.durationSec);
             const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
             if (trimIn > 0) a.addEventListener('loadedmetadata', () => { try { a.currentTime = trimIn; } catch (_) {} }, { once: true });
+            const stepsCount = Math.max(1, linearLimitOf(meta));
+            const stTimes = Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
+            const stepStartSec = stTimes ? (Number(stTimes[Math.min(Number(cue.step) || 0, stTimes.length - 1)]) || 0) : 0;
+            const cueEndGlobalSec = (cropSec > 0)
+              ? (_slideGlobalStartSec(slideIdx) + stepStartSec + delay / 1000 + cropSec)
+              : Infinity;
             const entry = {
               audio: a,
+              baseVolume: baseVol,
               audioKey: cue.audioKey,
               acrossSlides: !!cue.acrossSlides,
               startSlide: slideIdx,
               endSlide: (cue.endSlide !== undefined && cue.endSlide !== null) ? Number(cue.endSlide) : null,
+              cueEndGlobalSec,
               stopTimer: null,
             };
             const stopNow = () => {
@@ -2809,14 +3046,15 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       if (!src) return;
       try {
         const a = new Audio(src);
-        a.loop = !!cue.loop;
+        a.loop = false;
         a.muted = isPlayerMuted;
         a.playbackRate = playbackSpeed;
-        a.volume = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+        const baseVol = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+        a.volume = Math.min(1, Math.max(0, baseVol * playerVolume));
         const cropSec = Number(cue.durationSec);
         const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
         if (trimIn > 0) a.addEventListener('loadedmetadata', () => { try { a.currentTime = trimIn; } catch (_) {} }, { once: true });
-        const entry = { audio: a, audioKey: cue.audioKey, acrossSlides: false, startSlide: slideIdx, endSlide: slideIdx, stopTimer: null };
+        const entry = { audio: a, baseVolume: baseVol, audioKey: cue.audioKey, acrossSlides: false, startSlide: slideIdx, endSlide: slideIdx, stopTimer: null };
         const stopNow = () => {
           if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
           try { a.pause(); a.currentTime = 0; } catch (e) {}
@@ -3042,19 +3280,56 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       return getRequiredTriggerSteps(slideIdx).length > 0;
     }
 
-    function toggleMute() {
-      isPlayerMuted = !isPlayerMuted;
+    function _syncAudioVolumeUI() {
       activeAudioPlayers.forEach(entry => {
-        if (entry && entry.audio) entry.audio.muted = isPlayerMuted;
+        if (entry && entry.audio) {
+          entry.audio.muted = isPlayerMuted;
+          const bv = entry.baseVolume !== undefined ? entry.baseVolume : 1;
+          entry.audio.volume = Math.min(1, Math.max(0, bv * playerVolume));
+        }
       });
       const v = document.getElementById('slide-interactive-video');
-      if (v) v.muted = isPlayerMuted;
+      if (v) {
+        v.muted = isPlayerMuted;
+        v.volume = playerVolume;
+      }
       const onI = document.getElementById('vol-on-icon');
       const offI = document.getElementById('vol-off-icon');
       const btn = document.getElementById('mute-btn');
-      if (onI) onI.style.display = isPlayerMuted ? 'none' : 'block';
-      if (offI) offI.style.display = isPlayerMuted ? 'block' : 'none';
-      if (btn) btn.setAttribute('data-tip', isPlayerMuted ? 'Unmute Audio' : 'Mute Audio');
+      const slider = document.getElementById('volume-slider');
+      const effectivelyMuted = isPlayerMuted || playerVolume <= 0;
+      if (onI) onI.style.display = effectivelyMuted ? 'none' : 'block';
+      if (offI) offI.style.display = effectivelyMuted ? 'block' : 'none';
+      const pct = effectivelyMuted ? 0 : Math.round(playerVolume * 100);
+      if (btn) btn.setAttribute('data-tip', effectivelyMuted ? 'Unmute Audio' : `Mute Audio (${pct}%)`);
+      if (slider) {
+        slider.value = effectivelyMuted ? '0' : String(playerVolume);
+        slider.style.setProperty('--vol-pct', pct + '%');
+      }
+      const pctEl = document.getElementById('volume-pct');
+      if (pctEl) pctEl.textContent = pct + '%';
+    }
+
+    function setPlayerVolume(val) {
+      const next = Math.min(1, Math.max(0, Number(val) || 0));
+      playerVolume = next;
+      if (next > 0) {
+        lastNonZeroVolume = next;
+        isPlayerMuted = false;
+      } else {
+        isPlayerMuted = true;
+      }
+      _syncAudioVolumeUI();
+    }
+
+    function toggleMute() {
+      if (isPlayerMuted || playerVolume <= 0) {
+        isPlayerMuted = false;
+        playerVolume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 1;
+      } else {
+        isPlayerMuted = true;
+      }
+      _syncAudioVolumeUI();
     }
 
     function showPlayerToast(msg) {
@@ -3067,26 +3342,95 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function _extractSlideTitle(meta, idx) {
+      if (meta && meta.tocTitle && String(meta.tocTitle).trim()) {
+        return String(meta.tocTitle).trim();
+      }
       const html = (meta && meta.domHtml) || '';
       const tmp = document.createElement('div');
       tmp.innerHTML = html;
-      const texts = Array.from(tmp.querySelectorAll('p, span, div'))
-        .map(n => (n.textContent || '').trim())
-        .filter(t => t.length >= 2 && t.length <= 70);
-      return texts[0] || `Slide ${idx + 1}`;
+      const candidates = [];
+      tmp.querySelectorAll('p, span').forEach(n => {
+        const t = (n.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (t.length < 2 || t.length > 80) return;
+        const fs = parseFloat((n.style && n.style.fontSize) || '') || 0;
+        candidates.push({ t, fs });
+      });
+      if (candidates.length) {
+        candidates.sort((a, b) => b.fs - a.fs);
+        return candidates[0].t;
+      }
+      return `Slide ${idx + 1}`;
     }
 
     function renderTocDrawer() {
       const list = document.getElementById('toc-list');
       if (!list) return;
       list.innerHTML = '';
+      let topicNum = 0;
+      const depths = slideMeta.map(m => {
+        const rawLvl = m ? m.tocLevel : 0;
+        return (rawLvl === 'child') ? 1 : ((rawLvl === 'topic' || !rawLvl) ? 0 : Math.max(0, parseInt(rawLvl, 10) || 0));
+      });
       slideMeta.forEach((m, idx) => {
         const btn = document.createElement('button');
-        btn.className = 'toc-item' + (idx === currentSlide ? ' active' : '');
+        const depth = depths[idx];
         const visited = visitedSlidesSet.has(idx);
+        const unlocked = visited || idx === currentSlide;
+        btn.className = 'toc-item'
+          + (depth > 0 ? ' is-child' : ' is-topic')
+          + (visited ? ' visited' : '')
+          + (idx === currentSlide ? ' active' : '')
+          + (!unlocked ? ' locked' : '');
+        const laneStep = 22;
+        const baseX = 24;
+        const graphW = depth === 0 ? 14 : (baseX + depth * laneStep - 10);
+        const hasMoreInLane = (c) => {
+          for (let j = idx + 1; j < depths.length; j++) {
+            if (depths[j] <= c) return false;
+            if (depths[j] === c + 1) return true;
+          }
+          return false;
+        };
+        let graphHtml = '';
+        if (depth === 0) {
+          if (idx + 1 < depths.length && depths[idx + 1] > 0) {
+            graphHtml += `<span class="toc-thread-line from-parent" style="left:${baseX}px;"></span>`;
+          }
+        } else {
+          for (let c = 0; c < depth; c++) {
+            const x = baseX + c * laneStep;
+            const continues = hasMoreInLane(c);
+            if (c < depth - 1) {
+              if (continues) {
+                graphHtml += `<span class="toc-thread-line" style="left:${x}px;"></span>`;
+              }
+            } else {
+              if (continues) {
+                graphHtml += `<span class="toc-thread-line" style="left:${x}px;"></span>`;
+              }
+              graphHtml += `<span class="toc-thread-hook" style="left:${x}px;"></span>`;
+            }
+          }
+          if (idx + 1 < depths.length && depths[idx + 1] > depth) {
+            graphHtml += `<span class="toc-thread-line from-parent" style="left:${baseX + depth * laneStep}px;"></span>`;
+          }
+        }
+
         const title = _extractSlideTitle(m, idx);
-        btn.innerHTML = `<span class="toc-item-title">${padNum(idx + 1)} · ${title.replace(/</g, '&lt;')}</span>${visited ? '<span class="toc-check">✓</span>' : ''}`;
+        let prefix = '';
+        if (depth === 0) {
+          topicNum++;
+          prefix = `${padNum(topicNum)} · `;
+        }
+        const badge = visited
+          ? '<span class="toc-check">✓</span>'
+          : (!unlocked ? '<span class="toc-lock" aria-label="Locked">&#128274;</span>' : '');
+        btn.innerHTML = `<span class="toc-graph" style="width:${graphW}px;">${graphHtml}</span><span class="toc-item-title">${prefix}${title.replace(/</g, '&lt;')}</span>${badge}`;
         btn.onclick = () => {
+          if (!unlocked) {
+            showPlayerToast('View previous slides first');
+            return;
+          }
           const navMode = (playerSettings && playerSettings.navMode) || 'strict';
           if (navMode === 'strict' && idx > currentSlide && !isSlideInteractionComplete(currentSlide)) {
             showPlayerToast('Complete the interactive items on this slide first');
@@ -3210,33 +3554,198 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       _setSlideProgressPct(pct);
     }
 
+    function seekSlideToPct(pct) {
+      const clamped = Math.min(100, Math.max(0, pct));
+      slideProgressBasePct = clamped;
+      _setSlideProgressPct(clamped);
+      const meta = slideMeta[currentSlide];
+      if (!meta) return;
+
+      if (meta.hasVideo) {
+        const v = document.getElementById('slide-interactive-video');
+        if (v && isFinite(v.duration) && v.duration > 0) {
+          try { v.currentTime = (clamped / 100) * v.duration; } catch (e) {}
+        }
+      }
+
+      const stepsCount = Math.max(1, linearLimitOf(meta));
+      const durSec = _getSlideDurationMs(meta) / 1000;
+      const targetSec = (clamped / 100) * durSec;
+      const stTimes = Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
+      let targetStep = 0;
+      if (clamped >= 99.5) {
+        targetStep = stepsCount - 1;
+      } else if (stTimes) {
+        for (let i = 0; i < stepsCount; i++) {
+          if (Number(stTimes[i] || 0) <= targetSec + 0.02) targetStep = i;
+        }
+      } else if (stepsCount > 1) {
+        targetStep = Math.min(stepsCount - 1, Math.floor((clamped / 100) * stepsCount));
+      }
+      if (targetStep !== currentStep) {
+        currentStep = targetStep;
+        renderCurrentStep(false);
+      }
+      updateNextButtonGate();
+    }
+
+    function syncSlideAudioAtSec(slideIdx, targetSec, shouldPlay) {
+      stopNonLoopedAudio();
+      const meta = slideMeta[slideIdx];
+      if (!meta || !Array.isArray(meta.audioCues) || !meta.audioCues.length) return;
+      const stepsCount = Math.max(1, linearLimitOf(meta));
+      const stTimes = Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
+      meta.audioCues.forEach(cue => {
+        if (cue.triggerStep !== null && cue.triggerStep !== undefined) return;
+        const stIdx = Math.max(0, Number(cue.step) || 0);
+        const stepStartSec = stTimes ? (Number(stTimes[Math.min(stIdx, stTimes.length - 1)]) || 0) : 0;
+        const cueStartSec = stepStartSec + Math.max(0, Number(cue.delayMs) || 0) / 1000;
+        const cropSec = Number(cue.durationSec);
+        const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
+        if (targetSec < cueStartSec - 0.02) return;
+        const elapsedInCue = Math.max(0, targetSec - cueStartSec);
+        if (!cue.loop && cropSec > 0 && elapsedInCue >= cropSec - 0.05) return;
+        if (cue.acrossSlides && activeAudioPlayers.some(e => e.audioKey === cue.audioKey && !e.audio.ended)) return;
+        const src = audioData[cue.audioKey];
+        if (!src) return;
+        try {
+          const a = new Audio(src);
+          a.loop = false;
+          a.muted = isPlayerMuted;
+          a.playbackRate = playbackSpeed;
+          const baseVol = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+          a.volume = Math.min(1, Math.max(0, baseVol * playerVolume));
+          const seekTarget = trimIn + elapsedInCue;
+          a.addEventListener('loadedmetadata', () => {
+            try {
+              const d = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 0;
+              if (cue.loop && d > 0) a.currentTime = trimIn + (elapsedInCue % Math.max(0.1, d - trimIn));
+              else if (!d || seekTarget < d) a.currentTime = seekTarget;
+              else stopNow();
+            } catch (_) {}
+          }, { once: true });
+          const stepStartSec2 = stTimes ? (Number(stTimes[Math.min(stIdx, stTimes.length - 1)]) || 0) : 0;
+          const cueEndGlobalSec = (cropSec > 0)
+            ? (_slideGlobalStartSec(slideIdx) + stepStartSec2 + (Math.max(0, Number(cue.delayMs) || 0) / 1000) + cropSec)
+            : Infinity;
+          const entry = {
+            audio: a,
+            baseVolume: baseVol,
+            audioKey: cue.audioKey,
+            acrossSlides: !!cue.acrossSlides,
+            startSlide: slideIdx,
+            endSlide: (cue.endSlide !== undefined && cue.endSlide !== null) ? Number(cue.endSlide) : null,
+            cueEndGlobalSec,
+            stopTimer: null,
+            pausedByUser: !shouldPlay,
+          };
+          const stopNow = () => {
+            if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
+            try { a.pause(); a.currentTime = 0; } catch (e) {}
+            const idx = activeAudioPlayers.indexOf(entry);
+            if (idx >= 0) activeAudioPlayers.splice(idx, 1);
+          };
+          a.addEventListener('ended', stopNow);
+          if (cropSec > 0 && !(cue.loop && cue.acrossSlides)) {
+            a.addEventListener('timeupdate', () => { if (a.currentTime >= (trimIn + cropSec)) stopNow(); });
+          }
+          activeAudioPlayers.push(entry);
+          if (shouldPlay) {
+            const pr = a.play();
+            if (pr && pr.catch) pr.catch(() => { _unlockBlockedAudio(); });
+          }
+        } catch (e) {}
+      });
+    }
+
+    function initProgressBarScrubber() {
+      const bar = document.getElementById('module-progress-bar');
+      if (!bar || bar.dataset.scrubBound) return;
+      bar.dataset.scrubBound = '1';
+      let dragging = false;
+      let wasPlaying = false;
+      const pctFromEvent = (ev) => {
+        const rect = bar.getBoundingClientRect();
+        if (!rect.width) return 0;
+        const clientX = (ev.touches && ev.touches[0]) ? ev.touches[0].clientX : ev.clientX;
+        return Math.min(100, Math.max(0, ((clientX - rect.left) / rect.width) * 100));
+      };
+      bar.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+        ev.preventDefault();
+        dragging = true;
+        wasPlaying = isAutoPlaying;
+        if (isAutoPlaying) {
+          stopAutoPlay();
+          pauseActiveAudio();
+        } else {
+          stopSlideProgressLoop();
+        }
+        bar.classList.add('scrubbing');
+        if (bar.setPointerCapture) {
+          try { bar.setPointerCapture(ev.pointerId); } catch (e) {}
+        }
+        seekSlideToPct(pctFromEvent(ev));
+      });
+      bar.addEventListener('pointermove', (ev) => {
+        if (!dragging) return;
+        seekSlideToPct(pctFromEvent(ev));
+      });
+      const finishScrub = (ev) => {
+        if (!dragging) return;
+        dragging = false;
+        bar.classList.remove('scrubbing');
+        const finalPct = pctFromEvent(ev);
+        seekSlideToPct(finalPct);
+        const meta = slideMeta[currentSlide];
+        const durSec = _getSlideDurationMs(meta) / 1000;
+        const targetSec = (finalPct / 100) * durSec;
+        if (finalPct < 99.5) {
+          syncSlideAudioAtSec(currentSlide, targetSec, wasPlaying);
+        } else {
+          stopNonLoopedAudio();
+        }
+        if (wasPlaying && finalPct < 99.5) {
+          startContinuousAutoplay();
+        }
+      };
+      bar.addEventListener('pointerup', finishScrub);
+      bar.addEventListener('pointercancel', finishScrub);
+    }
+
     function scheduleSlideAdvance() {
       cancelSlideAdvance();
       // Standard SCORM behavior: auto-play within each slide, then stop at the end of the slide.
     }
 
+    let _resumePromptOpen = false;
+
     /* Stop continuous autoplay and reset play/pause button to ▶ */
     function stopAutoPlay() {
+      stopSlideProgressLoop();
+      if (playInterval) { clearTimeout(playInterval); playInterval = null; }
       if (!isAutoPlaying) return;
       isAutoPlaying = false;
-      stopSlideProgressLoop();
       const playIcon  = document.getElementById('play-icon');
       const pauseIcon = document.getElementById('pause-icon');
       if (playIcon)  playIcon.style.display  = 'block';
       if (pauseIcon) pauseIcon.style.display = 'none';
-      if (playInterval) { clearTimeout(playInterval); playInterval = null; }
     }
 
     function togglePlayPause() {
       const meta = slideMeta[currentSlide];
       if (meta && meta.hasVideo) {
         const v = document.getElementById('slide-interactive-video');
-        if (v) { if (v.paused) v.play(); else v.pause(); }
+        if (v) {
+          if (v.paused) { v.play(); resumePausedAudio(); }
+          else { v.pause(); pauseActiveAudio(); }
+        }
         return;
       }
 
       if (isAutoPlaying) {
         stopAutoPlay();
+        pauseActiveAudio();
       } else if (meta && currentStep >= linearLimitOf(meta) - 1 && slideProgressBasePct >= 99.5) {
         replayCurrentSlide();
       } else {
@@ -3245,14 +3754,16 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function startContinuousAutoplay() {
+      if (_resumePromptOpen) return;
       const meta = slideMeta[currentSlide];
       clearAutoStepTimer();
       isAutoPlaying = true;
+      resumePausedAudio();
       const playIcon  = document.getElementById('play-icon');
       const pauseIcon = document.getElementById('pause-icon');
       if (playIcon)  playIcon.style.display  = 'none';
       if (pauseIcon) pauseIcon.style.display = 'block';
-      if (!slideProgressRaf) startSlideProgressLoop(currentStep === 0);
+      if (!slideProgressRaf) startSlideProgressLoop(currentStep === 0 && slideProgressBasePct < 0.5);
       playNextContinuousStep();
     }
 
@@ -3268,8 +3779,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         const nextStepIdx = currentStep + 1;
         const trigger = (meta.stepTriggers && meta.stepTriggers[nextStepIdx]) || 'auto';
         const defaultStepMs = trigger === 'auto' ? ((meta.stepIntervals && meta.stepIntervals[nextStepIdx]) || 650) : 2200;
+        const curElapsedSec = (slideProgressBasePct / 100) * (slideTotalMs / 1000);
         const rawInterval = stTimes
-          ? Math.max(100, Math.round((Number(stTimes[nextStepIdx]) - Number(stTimes[currentStep])) * 1000))
+          ? Math.max(100, Math.round((Number(stTimes[nextStepIdx]) - Math.max(Number(stTimes[currentStep]), curElapsedSec)) * 1000))
           : ((meta.studioDurationSec && meta.studioDurationSec > 0) ? Math.max(400, Math.round(slideTotalMs / stepsCount)) : defaultStepMs);
         const speed = (typeof playbackSpeed === 'number' && playbackSpeed > 0) ? playbackSpeed : 1;
         const interval = Math.max(80, Math.round(rawInterval / speed));
@@ -3289,11 +3801,13 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             if (!isAutoPlaying) return;
             _setSlideProgressPct(100);
             stopAutoPlay();
+            stopNonLoopedAudio(true);
             updateNextButtonGate();
           }, remainingMs);
         } else {
           _setSlideProgressPct(100);
           stopAutoPlay();
+          stopNonLoopedAudio(true);
           updateNextButtonGate();
         }
         return;
@@ -3388,7 +3902,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       return n < 10 ? '0' + n : n;
     }
 
-    function goToSlide(index, startAtLastStep = false) {
+    function goToSlide(index, startAtLastStep = false, skipAutoplay = false) {
       if (index < 0 || index >= totalSlides) return;
       stopAutoPlay();
       clearAutoStepTimer();
@@ -3421,7 +3935,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       const drawerEl = document.getElementById('toc-drawer');
       if (drawerEl && drawerEl.classList.contains('open')) renderTocDrawer();
 
-      if (typeof reportScormProgress === 'function') {
+      if (!skipAutoplay && typeof reportScormProgress === 'function') {
         reportScormProgress(currentSlide, totalSlides);
       }
 
@@ -3431,7 +3945,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       renderOverlays(false);
       renderCurrentStep(false);
 
-      if (!startAtLastStep) {
+      if (skipAutoplay) {
+        stopAllAudio();
+      } else if (!startAtLastStep) {
         startContinuousAutoplay();
       } else {
         _setSlideProgressPct(100);
@@ -3455,6 +3971,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       v.setAttribute('playsinline', '');
       v.preload = 'auto';
       v.muted = isPlayerMuted;
+      v.volume = playerVolume;
       v.playbackRate = playbackSpeed;
       v.style.cssText = `position: absolute; left: ${vLeft}%; top: ${vTop}%; width: ${vWidth}%; height: ${vHeight}%; object-fit: contain; background: #000; z-index: 20; pointer-events: auto;`;
 
@@ -4647,6 +5164,13 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     function nextSlideDirect() {
       if (!isSlideInteractionComplete(currentSlide)) {
+        const meta = slideMeta[currentSlide];
+        const linearLimit = linearLimitOf(meta);
+        if (currentStep < linearLimit - 1 || slideProgressBasePct < 99.5) {
+          stopAutoPlay();
+          clearAutoStepTimer();
+          seekSlideToPct(100);
+        }
         updateNextButtonGate();
         return;
       }
@@ -4672,8 +5196,45 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
     }
 
+    function showResumePrompt(savedSlide) {
+      const targetSlide = Math.max(0, Math.min(totalSlides - 1, Number(savedSlide) || 0));
+      _resumePromptOpen = true;
+      stopAutoPlay();
+      stopAllAudio();
+      clearAutoStepTimer();
+      const existing = document.getElementById('scorm-resume-overlay');
+      if (existing) existing.remove();
+      const ov = document.createElement('div');
+      ov.id = 'scorm-resume-overlay';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.45);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;';
+      ov.innerHTML = `<div style="background:#ffffff;color:#0f172a;border:1px solid #e2e8f0;border-radius:16px;padding:24px 26px;max-width:370px;width:100%;box-shadow:0 20px 50px rgba(15,23,42,0.18);font-family:inherit;text-align:center;">
+        <div style="width:42px;height:42px;margin:0 auto 12px;border-radius:12px;background:#eff6ff;color:#2563eb;display:flex;align-items:center;justify-content:center;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        </div>
+        <div style="font-size:16px;font-weight:700;color:#0f172a;margin-bottom:6px;">Resume where you left off?</div>
+        <div style="font-size:13px;color:#475569;margin-bottom:20px;">You were on <strong style="color:#0f172a;">Page ${targetSlide + 1}</strong> of ${totalSlides}.</div>
+        <div style="display:flex;gap:10px;">
+          <button type="button" id="scorm-resume-no" style="flex:1;padding:9px 14px;border-radius:9px;border:1px solid #cbd5e1;background:#ffffff;color:#334155;font-size:13px;font-weight:600;cursor:pointer;">Start Over</button>
+          <button type="button" id="scorm-resume-yes" style="flex:1;padding:9px 16px;border-radius:9px;border:none;background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#ffffff;font-weight:600;font-size:13px;cursor:pointer;box-shadow:0 4px 12px rgba(37,99,235,0.28);">Resume</button>
+        </div>
+      </div>`;
+      document.body.appendChild(ov);
+      document.getElementById('scorm-resume-yes').onclick = () => {
+        _resumePromptOpen = false;
+        ov.remove();
+        goToSlide(targetSlide);
+        showPlayerToast(`resumed at page ${targetSlide + 1} / ${totalSlides}`);
+      };
+      document.getElementById('scorm-resume-no').onclick = () => {
+        _resumePromptOpen = false;
+        ov.remove();
+        goToSlide(0);
+      };
+    }
+
     window.onload = function() {
       initVideoBlobUrls();
+      initProgressBarScrubber();
       if (playerSettings) {
         const tocBtn = document.getElementById('toc-btn');
         const speedBtn = document.getElementById('speed-btn');
@@ -4683,37 +5244,23 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       const resumeMode = (playerSettings && playerSettings.resumeMode) || 'always';
       const savedSlide = (resumeMode === 'restart') ? 0 : ((typeof getScormBookmarkIndex === 'function') ? getScormBookmarkIndex() : 0);
       if (resumeMode === 'prompt' && savedSlide > 0) {
-        goToSlide(0);
-        stopAutoPlay();
-        const ov = document.createElement('div');
-        ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.72);display:flex;align-items:center;justify-content:center;padding:16px;';
-        ov.innerHTML = `<div style="background:#1e293b;color:#f8fafc;border:1px solid rgba(255,255,255,0.14);border-radius:12px;padding:20px 24px;max-width:360px;width:100%;box-shadow:0 16px 40px rgba(0,0,0,0.45);font-family:inherit;text-align:center;">
-          <div style="font-size:15px;font-weight:700;margin-bottom:6px;">Resume Course?</div>
-          <div style="font-size:13px;color:#cbd5e1;margin-bottom:16px;">You left off at Slide ${savedSlide + 1} of ${totalSlides}.</div>
-          <div style="display:flex;gap:10px;justify-content:center;">
-            <button type="button" id="scorm-resume-no" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:#e2e8f0;font-size:13px;cursor:pointer;">Start Over</button>
-            <button type="button" id="scorm-resume-yes" style="padding:8px 16px;border-radius:8px;border:none;background:#f59e0b;color:#0f172a;font-weight:600;font-size:13px;cursor:pointer;">Resume</button>
-          </div>
-        </div>`;
-        document.body.appendChild(ov);
-        document.getElementById('scorm-resume-yes').onclick = () => {
-          ov.remove();
-          goToSlide(savedSlide);
-          showPlayerToast(`Resumed at Slide ${savedSlide + 1} / ${totalSlides}`);
-        };
-        document.getElementById('scorm-resume-no').onclick = () => {
-          ov.remove();
-          goToSlide(0);
-        };
+        goToSlide(0, false, true);
+        showResumePrompt(savedSlide);
       } else {
         goToSlide(savedSlide);
         if (savedSlide > 0) {
-          showPlayerToast(`Resumed at Slide ${savedSlide + 1} / ${totalSlides}`);
+          showPlayerToast(`resumed at page ${savedSlide + 1} / ${totalSlides}`);
         }
       }
 
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'Enter') {
+        if (_resumePromptOpen) return;
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === ' ' || e.code === 'Space') {
+          e.preventDefault();
+          togglePlayPause();
+        } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
           e.preventDefault();
           manualNext();
         } else if (e.key === 'ArrowLeft' || e.key === 'Backspace') {

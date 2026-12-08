@@ -1,8 +1,305 @@
 let activeInspectorTab = 'slide';
+const audioLaneMemory = new Map();
+function _fmtAudioSlideSpan(startSec, durSec, startSlideIdx, isLoop = false, explicitEndSlide = null) {
+  const ranges = (typeof getSlideRanges === 'function') ? getSlideRanges() : [];
+  let endSlideIdx = startSlideIdx;
+  if (ranges.length) {
+    const endTime = startSec + Math.max(0.2, Number(durSec) || 5) - 0.05;
+    for (let i = 0; i < ranges.length; i++) {
+      if (endTime >= ranges[i].start) endSlideIdx = ranges[i].index;
+    }
+  }
+  if (isLoop && explicitEndSlide !== null && explicitEndSlide !== undefined) {
+    const expIdx = Number(explicitEndSlide);
+    if (!Number.isNaN(expIdx) && expIdx > endSlideIdx) endSlideIdx = expIdx;
+  }
+  return endSlideIdx > startSlideIdx ? `Slide ${startSlideIdx + 1} to ${endSlideIdx + 1}` : `Slide ${startSlideIdx + 1}`;
+}
 const _accChev = '<svg class="insp-acc-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>';
+function _scaleStepTimesClient(stTimes, oldDur, newDur) {
+  if (!Array.isArray(stTimes) || !stTimes.length) return stTimes;
+  const sc = stTimes.length;
+  const dur = Math.max(1.0, Number(newDur) || 5.0);
+  if (sc <= 1) return sc === 1 ? [0] : [];
+  if ((sc - 1) * 0.1 > dur) {
+    return Array.from({ length: sc }, (_, i) => Math.round(((i / sc) * dur) * 100) / 100);
+  }
+  const baseOld = (oldDur && oldDur > 0) ? oldDur : dur;
+  const scaled = [0];
+  for (let i = 1; i < sc; i++) {
+    const prevT = scaled[scaled.length - 1];
+    const nxt = Math.round((Number(stTimes[i]) * (dur / baseOld)) * 100) / 100;
+    scaled.push(Math.max(Math.round((prevT + 0.1) * 100) / 100, Math.min(Math.round(dur * 100) / 100, nxt)));
+  }
+  for (let idxB = sc - 1; idxB > 0; idxB--) {
+    const maxAllowed = idxB === sc - 1 ? Math.round(dur * 100) / 100 : Math.round((scaled[idxB + 1] - 0.1) * 100) / 100;
+    if (scaled[idxB] > maxAllowed) scaled[idxB] = Math.max(Math.round(idxB * 0.1 * 100) / 100, maxAllowed);
+  }
+  return scaled;
+}
+
 function _wrapAcc(title, inner, collapsed = false) {
   return `<div class="insp-acc${collapsed ? ' collapsed' : ''}"><button type="button" class="insp-acc-head"><span>${title}</span>${_accChev}</button><div class="insp-acc-body">${inner}</div></div>`;
 }
+function _autoExtractSlideTitle(slideObj, idx) {
+  const html = (slideObj && slideObj.domHtml) || '';
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const candidates = [];
+  tmp.querySelectorAll('p, span').forEach(n => {
+    const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
+    if (t.length < 2 || t.length > 80) return;
+    const fs = parseFloat((n.style && n.style.fontSize) || '') || 0;
+    candidates.push({ t, fs });
+  });
+  if (candidates.length) {
+    candidates.sort((a, b) => b.fs - a.fs);
+    return candidates[0].t;
+  }
+  return `Slide ${idx + 1}`;
+}
+
+function _tocDepth(val) {
+  if (val === 'child') return 1;
+  if (val === 'topic' || val === '' || val === null || val === undefined) return 0;
+  const n = parseInt(val, 10);
+  return isNaN(n) ? 0 : Math.max(0, n);
+}
+
+function _slideThumbVideoHtml(s) {
+  if (!s || !s.hasVideo || !s.videoKey) return '';
+  return `<video preload="metadata" muted playsinline src="/api/studio/video/${encodeURIComponent(s.videoKey)}#t=0.5" style="position:absolute;left:${s.left || 0}%;top:${s.top || 0}%;width:${s.width || 100}%;height:${s.height || 100}%;object-fit:contain;background:#000;z-index:20;pointer-events:none;"></video>`;
+}
+
+function openTocEditorModal() {
+  const slides = studioState.slides || [];
+  if (!slides.length) return;
+  let ov = document.getElementById('toc-editor-modal');
+  if (ov) ov.remove();
+  ov = document.createElement('div');
+  ov.id = 'toc-editor-modal';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,12,18,0.82);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:20px;';
+
+  const thumbsHtml = slides.map((s, idx) => {
+    const sw = s.slideWidth || 1280;
+    const sh = s.slideHeight || 720;
+    const scale = 160 / sw;
+    return `
+      <div class="toc-ed-thumb-card" data-idx="${idx}" style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;padding:6px;border-radius:8px;border:1px solid var(--border-subtle);background:var(--bg-canvas);cursor:pointer;">
+        <div class="toc-ed-thumb" data-zoom-idx="${idx}" title="Click to expand Slide ${idx + 1}" style="position:relative;width:160px;height:${Math.round(sh * scale)}px;border-radius:5px;overflow:hidden;border:1px solid var(--border-strong);background:#ffffff;cursor:zoom-in;">
+          <div style="width:${sw}px;height:${sh}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;position:relative;">${s.domHtml || ''}${_slideThumbVideoHtml(s)}</div>
+        </div>
+        <span style="font-size:10.5px;font-weight:600;color:var(--text-secondary);padding-left:2px;">Slide ${idx + 1}</span>
+      </div>
+    `;
+  }).join('');
+
+  const outlineHtml = slides.map((s, idx) => {
+    const autoTitle = _autoExtractSlideTitle(s, idx);
+    const hasCustom = !!(s.tocTitle && s.tocTitle.trim());
+    const val = hasCustom ? s.tocTitle.trim() : autoTitle;
+    const depth = _tocDepth(s.tocLevel);
+    return `
+      <div class="toc-ed-row" data-idx="${idx}" data-depth="${depth}" style="display:flex;align-items:center;gap:8px;padding:6px 10px;padding-left:${10 + depth * 20}px;border-radius:8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);transition:padding-left 0.12s ease;">
+        <span class="toc-ed-num" style="font-size:11px;font-weight:700;color:var(--text-muted);font-variant-numeric:tabular-nums;min-width:18px;text-align:center;flex-shrink:0;"></span>
+        <input type="text" class="toc-ed-title" maxlength="120" value="${escapeHtml(val)}" data-auto="${escapeHtml(autoTitle)}" style="flex:1;min-width:0;padding:4px 7px;font-size:${depth === 0 ? '13px' : '12px'};font-weight:${depth === 0 ? '600' : '400'};background:transparent;color:${depth === 0 ? 'var(--text-primary)' : 'var(--text-secondary)'};border:1px solid transparent;border-radius:5px;outline:none;" />
+        <span style="font-size:10px;font-weight:600;color:var(--text-muted);background:rgba(255,255,255,0.04);border:1px solid var(--border-subtle);padding:2px 6px;border-radius:4px;white-space:nowrap;flex-shrink:0;">Slide ${idx + 1}</span>
+        <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+          <button type="button" class="btn btn-sm toc-ed-outdent-btn" title="Outdent (Shift+Tab)" style="padding:2px 6px;font-size:10.5px;opacity:0.75;">&#8592;</button>
+          <button type="button" class="btn btn-sm toc-ed-indent-btn" title="Indent (Tab)" style="padding:2px 6px;font-size:10.5px;opacity:0.75;">&#8594;</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  ov.innerHTML = `
+    <div style="background:var(--bg-panel);color:var(--text-primary);border:1px solid var(--border-strong);border-radius:14px;width:min(920px,96vw);max-height:88vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,0.55);overflow:hidden;">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <div style="font-size:15px;font-weight:700;">Module Outline (Table of Contents)</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">Headers were auto-picked from each slide. Edit directly in the outline, press <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Tab</kbd> / <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Shift+Tab</kbd> to indent/outdent, and click any slide to expand.</div>
+        </div>
+        <button type="button" class="modal-close-x" id="toc-ed-close" title="Close (Esc)" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <div style="display:grid;grid-template-columns:196px 1fr;flex:1;min-height:0;overflow:hidden;">
+        <div id="toc-ed-thumbs" style="padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;border-right:1px solid var(--border-subtle);background:var(--bg-canvas);">
+          ${thumbsHtml}
+        </div>
+        <div id="toc-ed-list" style="padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+          ${outlineHtml}
+        </div>
+      </div>
+      <div style="padding:12px 18px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:flex-end;gap:10px;">
+        <button type="button" class="btn btn-sm" id="toc-ed-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="toc-ed-save">Save &amp; Finalize TOC</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(ov);
+  if (typeof resolveStageImages === 'function') resolveStageImages(ov);
+
+  const rows = Array.from(ov.querySelectorAll('.toc-ed-row'));
+  const refreshRowNumbers = () => {
+    let topicIdx = 0;
+    rows.forEach(row => {
+      const depth = Math.max(0, parseInt(row.dataset.depth, 10) || 0);
+      const numEl = row.querySelector('.toc-ed-num');
+      if (!numEl) return;
+      if (depth === 0) {
+        topicIdx++;
+        numEl.textContent = topicIdx < 10 ? `0${topicIdx}` : String(topicIdx);
+        numEl.style.opacity = '0.85';
+      } else {
+        numEl.textContent = '•';
+        numEl.style.opacity = '0.45';
+      }
+    });
+  };
+  const setRowDepth = (row, depth) => {
+    const d = Math.max(0, depth);
+    row.dataset.depth = String(d);
+    row.style.paddingLeft = `${10 + d * 20}px`;
+    const inp = row.querySelector('.toc-ed-title');
+    if (inp) {
+      inp.style.fontSize = d === 0 ? '13px' : '12px';
+      inp.style.fontWeight = d === 0 ? '600' : '400';
+      inp.style.color = d === 0 ? 'var(--text-primary)' : 'var(--text-secondary)';
+    }
+    refreshRowNumbers();
+  };
+  refreshRowNumbers();
+
+  rows.forEach((row, rIdx) => {
+    const inp = row.querySelector('.toc-ed-title');
+    const outBtn = row.querySelector('.toc-ed-outdent-btn');
+    const inBtn = row.querySelector('.toc-ed-indent-btn');
+    if (outBtn) {
+      outBtn.onclick = () => {
+        setRowDepth(row, Math.max(0, (parseInt(row.dataset.depth, 10) || 0) - 1));
+        if (inp) inp.focus();
+      };
+    }
+    if (inBtn) {
+      inBtn.onclick = () => {
+        setRowDepth(row, (parseInt(row.dataset.depth, 10) || 0) + 1);
+        if (inp) inp.focus();
+      };
+    }
+    if (inp) {
+      inp.onfocus = () => {
+        inp.style.borderColor = 'var(--border-strong)';
+        inp.style.background = 'var(--bg-panel)';
+        const thumbCard = ov.querySelector(`.toc-ed-thumb-card[data-idx="${rIdx}"]`);
+        if (thumbCard) thumbCard.scrollIntoView({ block: 'nearest' });
+      };
+      inp.onblur = () => {
+        inp.style.borderColor = 'transparent';
+        inp.style.background = 'transparent';
+      };
+      inp.onkeydown = (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const curD = parseInt(row.dataset.depth, 10) || 0;
+          setRowDepth(row, e.shiftKey ? Math.max(0, curD - 1) : curD + 1);
+        } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+          e.preventDefault();
+          const next = rows[rIdx + 1]?.querySelector('.toc-ed-title');
+          if (next) next.focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const prev = rows[rIdx - 1]?.querySelector('.toc-ed-title');
+          if (prev) prev.focus();
+        }
+      };
+    }
+  });
+
+  const openSlideZoom = (idx) => {
+    const s = slides[idx];
+    if (!s) return;
+    let zoomOv = document.getElementById('toc-ed-zoom');
+    if (zoomOv) zoomOv.remove();
+    const sw = s.slideWidth || 1280;
+    const sh = s.slideHeight || 720;
+    const maxW = Math.min(860, window.innerWidth - 64);
+    const maxH = window.innerHeight - 100;
+    const scale = Math.min(maxW / sw, maxH / sh);
+    zoomOv = document.createElement('div');
+    zoomOv.id = 'toc-ed-zoom';
+    zoomOv.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.85);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;';
+    zoomOv.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;width:${Math.round(sw * scale)}px;color:#f8fafc;font-size:13px;font-weight:600;">
+        <span>Slide ${idx + 1}</span>
+        <button type="button" id="toc-zoom-close" class="modal-close-x" title="Close (Esc)" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <div style="width:${Math.round(sw * scale)}px;height:${Math.round(sh * scale)}px;border-radius:8px;overflow:hidden;background:#ffffff;box-shadow:0 20px 60px rgba(0,0,0,0.6);">
+        <div style="width:${sw}px;height:${sh}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;position:relative;">${s.domHtml || ''}${_slideThumbVideoHtml(s)}</div>
+      </div>
+    `;
+    document.body.appendChild(zoomOv);
+    if (typeof resolveStageImages === 'function') resolveStageImages(zoomOv);
+    document.getElementById('toc-zoom-close').onclick = () => zoomOv.remove();
+    zoomOv.onclick = (e) => { if (e.target === zoomOv) zoomOv.remove(); };
+  };
+  ov.querySelectorAll('.toc-ed-thumb').forEach(th => {
+    th.onclick = () => openSlideZoom(Number(th.dataset.zoomIdx));
+  });
+
+  const closeModal = () => {
+    document.removeEventListener('keydown', onEsc);
+    const z = document.getElementById('toc-ed-zoom');
+    if (z) z.remove();
+    ov.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key !== 'Escape') return;
+    const z = document.getElementById('toc-ed-zoom');
+    if (z) { z.remove(); return; }
+    closeModal();
+  };
+  document.addEventListener('keydown', onEsc);
+  document.getElementById('toc-ed-close').onclick = closeModal;
+  document.getElementById('toc-ed-cancel').onclick = closeModal;
+  ov.onclick = (e) => { if (e.target === ov) closeModal(); };
+  document.getElementById('toc-ed-save').onclick = async () => {
+    const saveBtn = document.getElementById('toc-ed-save');
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
+    const items = rows.map(row => {
+      const idx = Number(row.dataset.idx);
+      const tInp = row.querySelector('.toc-ed-title');
+      const raw = (tInp?.value || '').trim();
+      const autoT = (tInp?.dataset.auto || '').trim();
+      const tocTitle = (raw && raw !== autoT) ? raw : (slides[idx]?.tocTitle ? raw : '');
+      const tocLevel = Math.max(0, parseInt(row.dataset.depth, 10) || 0);
+      return { index: idx, tocTitle, tocLevel };
+    });
+    const res = await fetch('/api/studio/toc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    });
+    if (res.ok) {
+      items.forEach(it => {
+        if (slides[it.index]) {
+          slides[it.index].tocTitle = it.tocTitle;
+          slides[it.index].tocLevel = it.tocLevel;
+        }
+      });
+      closeModal();
+      renderInspector();
+      showToast('Table of Contents finalized');
+    } else if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save & Finalize TOC';
+      showToast('Failed to save TOC', 'error');
+    }
+  };
+}
+
 function _infoTip(text) {
   return `<span class="info-tip" data-info="${escapeHtml(text)}">i</span>`;
 }
@@ -44,7 +341,7 @@ function _renderScormDebugCard() {
   ].map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:10.5px;"><span style="color:var(--text-secondary);font-family:monospace;">${k}</span><span style="color:var(--text-primary);font-family:monospace;font-weight:600;">${v}</span></div>`).join('');
   return `<div class="prop-group">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-      <div class="prop-title" style="margin-bottom:0;">SCORM API Debug Console</div>
+      <div class="prop-title" style="margin-bottom:0;">SCORM API Progress</div>
     </div>
     <div style="display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:6px;">${rows}</div>
     <div style="display:flex;flex-wrap:wrap;gap:5px;">
@@ -121,21 +418,32 @@ function renderInspector() {
     const trimIn = (Number(clip.trimStartSec) || 0).toFixed(1);
     const clipDur = (Number(clip.durationSec) || 5).toFixed(1);
     const curVol = Math.min(1, Math.max(0, Number(clip.volume ?? 1)));
+    const volPct = Math.round(curVol * 100);
+    const fmtSec = (s) => {
+      const n = Math.max(0, Math.floor(Number(s) || 0));
+      return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+    };
+    const slideSpanText = _fmtAudioSlideSpan(clip.startSec, Number(clip.durationSec) || 5, clip.slideIndex, !!clip.loop, clip.endSlide);
     clipHtml = `
-      <div class="prop-sub">Slide ${clip.slideIndex + 1} · Step ${clip.step + 1} · ${clipDur}s${Number(trimIn) > 0 ? ` (in ${trimIn}s)` : ''}</div>
-      <audio id="insp-audio-preview" controls src="/api/studio/audio/${encodeURIComponent(clip.audioKey)}"></audio>
+      <div class="prop-sub">${slideSpanText} · ${clipDur}s${Number(trimIn) > 0 ? ` (in ${trimIn}s)` : ''}</div>
+      <audio id="insp-audio-preview" preload="metadata" style="display:none;" src="/api/studio/audio/${encodeURIComponent(clip.audioKey)}"></audio>
+      <div class="insp-audio-player">
+        <div class="insp-ap-top">
+          <button type="button" class="insp-ap-play" id="insp-ap-play" title="Play / Pause preview" aria-label="Play audio preview">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+          <div class="insp-ap-time"><span id="insp-ap-cur">0:00</span> / <span id="insp-ap-dur">${fmtSec(clip.durationSec || 0)}</span></div>
+        </div>
+        <input type="range" id="insp-ap-seek" class="insp-ap-seek" min="0" max="1000" step="1" value="0" style="--pct:0%" aria-label="Seek audio preview" />
+      </div>
       <label class="prop-field">
-        <span id="insp-vol-label">Volume (${Math.round(curVol * 100)}%)</span>
-        <input type="range" id="insp-vol" min="0" max="1" step="0.05" value="${curVol}" />
+        <span id="insp-vol-label">Volume (${volPct}%)</span>
+        <input type="range" id="insp-vol" min="0" max="1" step="0.05" value="${curVol}" style="--pct:${volPct}%" />
       </label>
-      <label class="prop-check">
-        <input type="checkbox" id="insp-loop" ${clip.loop ? 'checked' : ''} />
-        Loop audio
-      </label>
-      <div style="display:flex; gap:8px; margin-top:4px;">
-        <button class="btn btn-primary btn-sm" id="insp-save" style="flex:1;">Apply</button>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:4px;">
         <button class="btn btn-sm" id="insp-crop-ph" title="Crop end of audio to current playhead">Crop @ Playhead</button>
-        <button class="btn btn-danger btn-sm" id="insp-del">Delete</button>
+        <button class="btn btn-sm" id="insp-revert-crop" title="Restore audio to its full uncropped length">Revert Crop</button>
+        <button class="btn btn-danger btn-sm" id="insp-del" style="grid-column:1 / -1;">Delete Audio</button>
       </div>
     `;
   }
@@ -151,9 +459,9 @@ function renderInspector() {
       <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;padding-top:10px;border-top:1px solid var(--border-subtle);">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div class="prop-sub" style="margin-bottom:0;">Animation Step Times (sec)</div>
-          <button type="button" class="btn btn-sm" id="insp-reset-steps" title="Reset step times to equal spacing" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-size:10.5px;">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-            <span>Reset</span>
+          <button type="button" class="btn btn-sm" id="insp-reset-steps" title="Equally distribute step times across slide duration" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-size:10.5px;">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="4" x2="6" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="18" y1="4" x2="18" y2="20"/></svg>
+            <span>Evenly Space</span>
           </button>
         </div>
         ${stTimes.slice(1).map((t, idx) => {
@@ -214,8 +522,15 @@ function renderInspector() {
         </label>
         <label class="prop-check">
           <input type="checkbox" id="ps-menu" ${ps.showMenu !== false ? 'checked' : ''} />
-          Show Module Outline (TOC)${_infoTip('Shows the slide-out table of contents drawer in the exported SCORM player.')}
+          Show Lesson Outline (TOC)${_infoTip('Shows the slide-out table of contents drawer in the exported SCORM player.')}
         </label>
+        ${ps.showMenu !== false ? `<button type="button" class="btn btn-sm" id="btn-open-toc-editor" style="width:100%;margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--bg-canvas);border:1px solid var(--border-strong);border-radius:7px;font-weight:600;color:var(--text-primary);">
+          <span style="display:inline-flex;align-items:center;gap:7px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent,#e0ac73);"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span>Edit Module Outline (TOC)</span>
+          </span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75;"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>` : ''}
     `;
   }
 
@@ -269,14 +584,72 @@ function renderInspector() {
 
   if (clip) {
     const inspAudioEl = document.getElementById('insp-audio-preview');
+    const apPlayBtn = document.getElementById('insp-ap-play');
+    const apCurEl = document.getElementById('insp-ap-cur');
+    const apDurEl = document.getElementById('insp-ap-dur');
+    const apSeek = document.getElementById('insp-ap-seek');
     const volInput = document.getElementById('insp-vol');
     const volLabel = document.getElementById('insp-vol-label');
     const initVol = Math.min(1, Math.max(0, Number(clip.volume ?? 1)));
-    if (inspAudioEl) inspAudioEl.volume = initVol;
+    const fmtTime = (s) => {
+      const n = Math.max(0, Math.floor(Number(s) || 0));
+      return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+    };
+    const playSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+    const pauseSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+    let isSeeking = false;
+    if (inspAudioEl) {
+      inspAudioEl.volume = initVol;
+      const getDur = () => (Number.isFinite(inspAudioEl.duration) && inspAudioEl.duration > 0) ? inspAudioEl.duration : (Number(clip.durationSec) || 0);
+      const syncSeekUi = () => {
+        const d = getDur();
+        const t = inspAudioEl.currentTime || 0;
+        const pct = d > 0 ? Math.min(100, Math.max(0, (t / d) * 100)) : 0;
+        if (apCurEl) apCurEl.textContent = fmtTime(t);
+        if (apDurEl && d > 0) apDurEl.textContent = fmtTime(d);
+        if (apSeek) {
+          apSeek.value = String(Math.round(pct * 10));
+          apSeek.style.setProperty('--pct', `${pct.toFixed(2)}%`);
+        }
+      };
+      inspAudioEl.addEventListener('loadedmetadata', syncSeekUi);
+      inspAudioEl.addEventListener('durationchange', syncSeekUi);
+      inspAudioEl.addEventListener('timeupdate', () => { if (!isSeeking) syncSeekUi(); });
+      inspAudioEl.addEventListener('play', () => { if (apPlayBtn) apPlayBtn.innerHTML = pauseSvg; });
+      inspAudioEl.addEventListener('pause', () => { if (apPlayBtn) apPlayBtn.innerHTML = playSvg; });
+      inspAudioEl.addEventListener('ended', () => {
+        if (apPlayBtn) apPlayBtn.innerHTML = playSvg;
+        syncSeekUi();
+      });
+    }
+    if (apPlayBtn && inspAudioEl) {
+      apPlayBtn.onclick = () => {
+        if (inspAudioEl.paused) inspAudioEl.play().catch(() => { });
+        else inspAudioEl.pause();
+      };
+    }
+    if (apSeek && inspAudioEl) {
+      const startSeek = () => { isSeeking = true; };
+      const endSeek = () => { isSeeking = false; };
+      apSeek.addEventListener('pointerdown', startSeek);
+      apSeek.addEventListener('pointerup', endSeek);
+      apSeek.addEventListener('pointercancel', endSeek);
+      apSeek.oninput = () => {
+        const d = (Number.isFinite(inspAudioEl.duration) && inspAudioEl.duration > 0) ? inspAudioEl.duration : (Number(clip.durationSec) || 0);
+        const pct = Math.min(100, Math.max(0, Number(apSeek.value) / 10));
+        apSeek.style.setProperty('--pct', `${pct.toFixed(2)}%`);
+        const targetT = (pct / 100) * d;
+        if (apCurEl) apCurEl.textContent = fmtTime(targetT);
+        if (d > 0) inspAudioEl.currentTime = targetT;
+      };
+      apSeek.onchange = endSeek;
+    }
     if (volInput) {
       volInput.oninput = () => {
         const v = Math.min(1, Math.max(0, Number(volInput.value)));
-        if (volLabel) volLabel.textContent = `Volume (${Math.round(v * 100)}%)`;
+        const pct = Math.round(v * 100);
+        volInput.style.setProperty('--pct', `${pct}%`);
+        if (volLabel) volLabel.textContent = `Volume (${pct}%)`;
         if (inspAudioEl) inspAudioEl.volume = v;
         const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
         if (cObj) cObj.volume = v;
@@ -291,32 +664,6 @@ function renderInspector() {
         });
       };
     }
-    document.getElementById('insp-save').onclick = async () => {
-      if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
-      const vol = Number(document.getElementById('insp-vol').value);
-      const loop = document.getElementById('insp-loop').checked;
-      const wf = waveformCache[clip.audioKey];
-      const trimIn = Number(clip.trimStartSec) || 0;
-      const maxDur = (!loop && wf && wf.duration) ? Math.max(0.2, Math.round((wf.duration - trimIn) * 100) / 100) : null;
-      const clampedDur = (maxDur !== null && Number(clip.durationSec) > maxDur) ? maxDur : undefined;
-      const patchBody = { volume: vol, loop };
-      if (clampedDur !== undefined) patchBody.durationSec = clampedDur;
-      const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patchBody),
-      });
-      if (r.ok) {
-        const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
-        if (cObj) {
-          cObj.volume = vol;
-          cObj.loop = loop;
-          if (clampedDur !== undefined) cObj.durationSec = clampedDur;
-        }
-        showToast('Audio clip updated');
-        renderAll();
-      }
-    };
     document.getElementById('insp-crop-ph').onclick = async () => {
       if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
       const newDur = Math.max(0.2, Math.round((playheadSec - clip.startSec) * 10) / 10);
@@ -333,6 +680,40 @@ function renderInspector() {
         const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
         if (cObj) cObj.durationSec = newDur;
         showToast(`Cropped audio to ${newDur.toFixed(1)}s`);
+        renderAll();
+      }
+    };
+    document.getElementById('insp-revert-crop').onclick = async () => {
+      if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
+      const wf = waveformCache[clip.audioKey];
+      let fullDur = (wf && Number.isFinite(wf.duration) && wf.duration > 0)
+        ? wf.duration
+        : ((inspAudioEl && Number.isFinite(inspAudioEl.duration) && inspAudioEl.duration > 0) ? inspAudioEl.duration : 0);
+      if (!fullDur) {
+        fullDur = await new Promise((resolve) => {
+          const probe = new Audio(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`);
+          probe.preload = 'metadata';
+          probe.onloadedmetadata = () => resolve(Number.isFinite(probe.duration) ? probe.duration : 0);
+          probe.onerror = () => resolve(0);
+        });
+      }
+      if (!fullDur || fullDur <= 0) {
+        showToast('Could not read full audio duration');
+        return;
+      }
+      const restoredDur = Math.max(0.2, Math.round(fullDur * 100) / 100);
+      const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trimStartSec: 0, durationSec: restoredDur }),
+      });
+      if (r.ok) {
+        const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
+        if (cObj) {
+          cObj.trimStartSec = 0;
+          cObj.durationSec = restoredDur;
+        }
+        showToast(`Reverted crop to full length (${restoredDur.toFixed(1)}s)`);
         renderAll();
       }
     };
@@ -353,8 +734,17 @@ function renderInspector() {
   const saveSlideTiming = async (newDur, newStepTimes) => {
     if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
     const payload = {};
+    const prevDur = Number(slide.durationSec) || 5;
     if (newDur !== undefined) payload.durationSec = Math.max(1, Number(newDur) || 5);
     if (Array.isArray(newStepTimes)) payload.stepTimes = newStepTimes;
+    if (payload.durationSec !== undefined) {
+      slide.durationSec = payload.durationSec;
+      if (payload.stepTimes === undefined && Array.isArray(slide.stepTimes)) {
+        slide.stepTimes = _scaleStepTimesClient(slide.stepTimes, prevDur, payload.durationSec);
+      }
+    }
+    if (payload.stepTimes !== undefined) slide.stepTimes = payload.stepTimes;
+    renderAll();
     const res = await fetch(`/api/studio/slide/${currentSlide}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -365,7 +755,6 @@ function renderInspector() {
       slide.durationSec = data.durationSec;
       slide.stepTimes = data.stepTimes;
       showToast(`Slide ${currentSlide + 1} updated (${Number(data.durationSec).toFixed(1)}s)`);
-      renderAll();
     }
   };
   const triggerTimingAutoSave = (changedInp = null) => {
@@ -461,10 +850,19 @@ function renderInspector() {
       if (activeInspectorTab === 'scorm') renderInspector();
     }
   };
-  ['ps-resume', 'ps-score', 'ps-speed', 'ps-menu'].forEach(id => {
+  ['ps-resume', 'ps-score', 'ps-speed'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.onchange = savePlayerSettings;
   });
+  const psMenuEl = document.getElementById('ps-menu');
+  if (psMenuEl) {
+    psMenuEl.onchange = async () => {
+      await savePlayerSettings();
+      if (psMenuEl.checked) openTocEditorModal();
+    };
+  }
+  const openTocBtn = document.getElementById('btn-open-toc-editor');
+  if (openTocBtn) openTocBtn.onclick = openTocEditorModal;
   const dbgVisitAll = document.getElementById('scorm-dbg-visit-all');
   if (dbgVisitAll) {
     dbgVisitAll.onclick = () => {
@@ -545,6 +943,46 @@ function renderTimeline() {
   const vLane = document.getElementById('video-lane');
   vLane.innerHTML = '';
   const ranges = getSlideRanges();
+  const snapClipsList = getAllClips();
+  const getSnapTargets = (excludeAudioKey = null, excludeSlideEnd = null, excludeStepKey = null) => {
+    const set = new Set([0, playheadSec]);
+    ranges.forEach(r => {
+      set.add(r.start);
+      if (excludeSlideEnd === null || Math.abs(r.end - excludeSlideEnd) > 0.001) set.add(r.end);
+      const sObj = studioState.slides[r.index];
+      const stTimes = getSlideStepTimes(sObj);
+      for (let st = 1; st < stTimes.length; st++) {
+        if (excludeStepKey === `${r.index}:${st}`) continue;
+        set.add(r.start + (Number(stTimes[st]) || 0));
+      }
+    });
+    snapClipsList.forEach(c => {
+      if (c.audioKey !== excludeAudioKey) {
+        set.add(c.startSec);
+        set.add(c.startSec + (Number(c.durationSec) || 5.0));
+      }
+    });
+    return Array.from(set);
+  };
+  const snapGuideEl = document.getElementById('snap-guide');
+  const showSnapGuide = (tSec) => {
+    if (!snapGuideEl) return;
+    snapGuideEl.style.left = (tSec * pxPerSec) + 'px';
+    snapGuideEl.style.display = 'block';
+  };
+  const hideSnapGuide = () => {
+    if (snapGuideEl) snapGuideEl.style.display = 'none';
+  };
+  const findBestSnap = (valSec, targets) => {
+    const thresh = 10 / pxPerSec;
+    let best = null;
+    let bestDist = thresh;
+    for (const t of targets) {
+      const d = Math.abs(valSec - t);
+      if (d <= bestDist) { bestDist = d; best = t; }
+    }
+    return best;
+  };
   ranges.forEach(r => {
     const s = studioState.slides[r.index];
     const times = getSlideStepTimes(s);
@@ -593,11 +1031,21 @@ function renderTimeline() {
         const onMove = (me) => {
           const dx = me.clientX - startX;
           if (Math.abs(dx) > 3) dragged = true;
-          newTime = Math.max(prevLimit, Math.min(maxLimit, Math.round((origTime + dx / pxPerSec) * 10) / 10));
+          const rawTime = Math.max(prevLimit, Math.min(maxLimit, origTime + dx / pxPerSec));
+          const rawGlobal = r.start + rawTime;
+          const snapT = me.altKey ? null : findBestSnap(rawGlobal, getSnapTargets(null, null, `${r.index}:${st}`));
+          if (snapT !== null && snapT >= r.start + prevLimit - 1e-6 && snapT <= r.start + maxLimit + 1e-6) {
+            newTime = Math.max(prevLimit, Math.min(maxLimit, Math.round((snapT - r.start) * 100) / 100));
+            showSnapGuide(snapT);
+          } else {
+            newTime = Math.max(prevLimit, Math.min(maxLimit, Math.round(rawTime * 10) / 10));
+            hideSnapGuide();
+          }
           lineEl.style.left = (newTime * pxPerSec) + 'px';
         };
 
         const onUp = async () => {
+          hideSnapGuide();
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           if (!dragged) {
@@ -610,17 +1058,22 @@ function renderTimeline() {
           }
           const updated = [...times];
           updated[st] = newTime;
+          s.stepTimes = updated;
+          playheadSec = r.start + newTime;
+          currentSlide = r.index;
+          currentStep = st;
+          renderAll();
           const res = await fetch(`/api/studio/slide/${r.index}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ stepTimes: updated }),
           });
           if (res.ok) {
-            playheadSec = r.start + newTime;
-            currentSlide = r.index;
-            currentStep = st;
-            showToast(`Step ${st + 1} moved to ${newTime.toFixed(1)}s`);
-            await loadState();
+            const data = await res.json();
+            s.stepTimes = data.stepTimes;
+          } else {
+            s.stepTimes = times;
+            renderAll();
           }
         };
 
@@ -641,30 +1094,58 @@ function renderTimeline() {
 
       const onMove = (me) => {
         const dx = me.clientX - startX;
-        newDur = Math.max(1.0, Math.round((origDur + dx / pxPerSec) * 2) / 2);
+        const rawDur = Math.max(1.0, origDur + dx / pxPerSec);
+        const rawEnd = r.start + rawDur;
+        const snapT = me.altKey ? null : findBestSnap(rawEnd, getSnapTargets(null, r.end));
+        if (snapT !== null && snapT >= r.start + 1.0) {
+          newDur = Math.round((snapT - r.start) * 100) / 100;
+          showSnapGuide(snapT);
+        } else {
+          newDur = Math.max(1.0, Math.round(rawDur * 2) / 2);
+          hideSnapGuide();
+        }
         const newWidth = Math.max(32, newDur * pxPerSec - 2);
         const deltaPx = newWidth - origWidth;
         el.style.width = newWidth + 'px';
         el.querySelector('.v-clip-dur').textContent = newDur.toFixed(1) + 's';
+        const previewTimes = _scaleStepTimesClient(times, origDur, newDur);
+        el.querySelectorAll('.v-step-line').forEach(lineEl => {
+          const stIdx = Number(lineEl.dataset.step);
+          if (previewTimes && previewTimes[stIdx] !== undefined) {
+            const leftPx = Math.max(10, Math.min(newDur * pxPerSec - 12, previewTimes[stIdx] * pxPerSec));
+            lineEl.style.left = leftPx + 'px';
+          }
+        });
         for (let k = r.index + 1; k < allSlideEls.length; k++) {
           allSlideEls[k].style.left = (origLefts[k] + deltaPx) + 'px';
         }
       };
 
       const onUp = async () => {
+        hideSnapGuide();
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         if (newDur === origDur) return;
+        const origStepTimes = Array.isArray(s.stepTimes) ? s.stepTimes.slice() : s.stepTimes;
+        s.durationSec = newDur;
+        if (Array.isArray(s.stepTimes)) {
+          s.stepTimes = _scaleStepTimesClient(s.stepTimes, origDur, newDur);
+        }
+        renderAll();
         const res = await fetch(`/api/studio/slide/${r.index}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ durationSec: newDur }),
         });
         if (res.ok) {
+          const data = await res.json();
+          s.durationSec = data.durationSec;
+          if (Array.isArray(data.stepTimes)) s.stepTimes = data.stepTimes;
           showToast(`Slide ${r.index + 1} extended to ${newDur.toFixed(1)}s`);
-          await loadState();
         } else {
-          renderTimeline();
+          s.durationSec = origDur;
+          s.stepTimes = origStepTimes;
+          renderAll();
         }
       };
 
@@ -675,37 +1156,31 @@ function renderTimeline() {
     vLane.appendChild(el);
   });
 
-  // A1 Audio Lane (pack overlapping clips into separate sub-tracks with stable lane memory)
-  if (!window._audioLanePrefs) window._audioLanePrefs = {};
+  // A1 Audio Lane (preserve existing lane order so nudging ahead doesn't swap tracks, while packing non-overlapping clips)
   const aLane = document.getElementById('audio-lane');
   aLane.innerHTML = '';
-  const allAudioClips = getAllClips().slice().sort((a, b) => (a.startSec - b.startSec) || a.audioKey.localeCompare(b.audioKey));
-  const laneEnds = [];
+  const allAudioClips = getAllClips().slice().sort((a, b) => {
+    const la = audioLaneMemory.has(a.audioKey) ? audioLaneMemory.get(a.audioKey) : Number.MAX_SAFE_INTEGER;
+    const lb = audioLaneMemory.has(b.audioKey) ? audioLaneMemory.get(b.audioKey) : Number.MAX_SAFE_INTEGER;
+    return (la - lb) || (a.startSec - b.startSec) || a.audioKey.localeCompare(b.audioKey);
+  });
+  const laneIntervals = [];
   const clipLanes = new Map();
+  const fitsInLane = (intervals, start, end) => !intervals.some(iv => start < iv.end - 0.01 && end > iv.start + 0.01);
   allAudioClips.forEach(c => {
     const cStart = Number(c.startSec) || 0;
-    const cDur = Math.max(0.2, Number(c.durationSec) || 5.0);
-    const pref = window._audioLanePrefs[c.audioKey];
-    let laneIdx = -1;
-    if (typeof pref === 'number' && pref >= 0) {
-      while (laneEnds.length <= pref) laneEnds.push(0);
-      if (laneEnds[pref] <= cStart + 0.01) laneIdx = pref;
-    }
+    const cEnd = cStart + Math.max(0.2, Number(c.durationSec) || 5.0);
+    let laneIdx = laneIntervals.findIndex(intervals => fitsInLane(intervals, cStart, cEnd));
     if (laneIdx === -1) {
-      laneIdx = laneEnds.findIndex(endT => endT <= cStart + 0.01);
-      if (laneIdx === -1) {
-        laneIdx = laneEnds.length;
-        laneEnds.push(cStart + cDur);
-      } else {
-        laneEnds[laneIdx] = cStart + cDur;
-      }
+      laneIdx = laneIntervals.length;
+      laneIntervals.push([{ start: cStart, end: cEnd }]);
     } else {
-      laneEnds[laneIdx] = cStart + cDur;
+      laneIntervals[laneIdx].push({ start: cStart, end: cEnd });
     }
-    window._audioLanePrefs[c.audioKey] = laneIdx;
     clipLanes.set(c.audioKey, laneIdx);
+    audioLaneMemory.set(c.audioKey, laneIdx);
   });
-  const laneCount = Math.max(1, laneEnds.length);
+  const laneCount = Math.max(1, laneIntervals.length);
   const aLaneHeight = Math.max(56, laneCount * 48 + 14);
   aLane.style.height = aLaneHeight + 'px';
   const aHdr = document.getElementById('audio-track-header');
@@ -723,54 +1198,22 @@ function renderTimeline() {
     emptyBox.onclick = () => document.getElementById('mp3-picker').click();
     aLane.appendChild(emptyBox);
   }
-  const getSnapTargets = (excludeKey) => {
-    const set = new Set([0, playheadSec]);
-    ranges.forEach(r => { set.add(r.start); set.add(r.end); });
-    allAudioClips.forEach(c => {
-      if (c.audioKey !== excludeKey) {
-        set.add(c.startSec);
-        set.add(c.startSec + (Number(c.durationSec) || 5.0));
-      }
-    });
-    return Array.from(set);
-  };
-  const snapGuideEl = document.getElementById('snap-guide');
-  const showSnapGuide = (tSec) => {
-    if (!snapGuideEl) return;
-    snapGuideEl.style.left = (tSec * pxPerSec) + 'px';
-    snapGuideEl.style.display = 'block';
-  };
-  const hideSnapGuide = () => {
-    if (snapGuideEl) snapGuideEl.style.display = 'none';
-  };
-  const findBestSnap = (valSec, targets) => {
-    const thresh = 10 / pxPerSec;
-    let best = null;
-    let bestDist = thresh;
-    for (const t of targets) {
-      const d = Math.abs(valSec - t);
-      if (d <= bestDist) { bestDist = d; best = t; }
-    }
-    return best;
-  };
-
   allAudioClips.forEach(clip => {
     const el = document.createElement('div');
     const laneIdx = clipLanes.get(clip.audioKey) || 0;
-    el.className = 'a-clip' + (clip.audioKey === selectedAudioKey ? ' selected' : '') + (clip.loop ? ' is-looped' : '');
+    el.className = 'a-clip' + (clip.audioKey === selectedAudioKey ? ' selected' : '');
     el.style.left = (clip.startSec * pxPerSec) + 'px';
     el.style.top = (7 + laneIdx * 48) + 'px';
     el.style.width = Math.max(44, clip.durationSec * pxPerSec) + 'px';
-    const loopBadge = clip.loop ? '<span class="a-clip-loop-badge" title="Looped Audio">&#8734; Loop</span>' : '';
     el.innerHTML = `
       <canvas class="a-clip-wave"></canvas>
       <div class="a-clip-resize-left" title="Drag left edge to crop start"></div>
-      <div class="a-clip-title">${loopBadge}${escapeHtml(clip.label || clip.audioKey)}</div>
-      <div class="a-clip-meta">S${clip.slideIndex + 1} · Step ${clip.step + 1} · ${clip.durationSec.toFixed(1)}s</div>
+      <div class="a-clip-title">${escapeHtml(clip.label || clip.audioKey)}</div>
+      <div class="a-clip-meta">${_fmtAudioSlideSpan(clip.startSec, clip.durationSec, clip.slideIndex, false, clip.endSlide)} · ${clip.durationSec.toFixed(1)}s</div>
       <div class="a-clip-resize" title="Drag right edge to crop end"></div>
     `;
     const waveCanvas = el.querySelector('.a-clip-wave');
-    ensureWaveform(clip.audioKey, waveCanvas, Number(clip.trimStartSec) || 0, Number(clip.durationSec) || 5.0, !!clip.loop);
+    ensureWaveform(clip.audioKey, waveCanvas, Number(clip.trimStartSec) || 0, Number(clip.durationSec) || 5.0, false);
     el.oncontextmenu = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -823,10 +1266,8 @@ function renderTimeline() {
         newDur = Math.max(0.2, Math.round((origDur - actualDelta) * 100) / 100);
         el.style.left = (newStart * pxPerSec) + 'px';
         el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
-        el.querySelector('.a-clip-meta').textContent = `S${clip.slideIndex + 1} · ${newDur.toFixed(1)} s(in ${newTrim.toFixed(1)}s)`;
-        drawClipWaveform(waveCanvas, clip.audioKey, newTrim, newDur);
-        el.querySelector('.a-clip-meta').textContent = `S${clip.slideIndex + 1} · ${newDur.toFixed(1)}s (in ${newTrim.toFixed(1)}s)`;
-        drawClipWaveform(waveCanvas, clip.audioKey, newTrim, newDur, !!clip.loop);
+        el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(newStart, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s (in ${newTrim.toFixed(1)}s)`;
+        drawClipWaveform(waveCanvas, clip.audioKey, newTrim, newDur, false);
       };
       const onUp = async () => {
         hideSnapGuide();
@@ -878,7 +1319,7 @@ function renderTimeline() {
       const origDur = Number(clip.durationSec) || 5.0;
       const trimIn = Number(clip.trimStartSec) || 0;
       const wf = waveformCache[clip.audioKey];
-      const maxDur = clip.loop ? Infinity : ((wf && wf.duration) ? Math.max(0.2, Math.round((wf.duration - trimIn) * 100) / 100) : Infinity);
+      const maxDur = (wf && wf.duration) ? Math.max(0.2, Math.round((wf.duration - trimIn) * 100) / 100) : Infinity;
       let newDur = origDur;
       const onMove = (me) => {
         const dx = me.clientX - startX;
@@ -893,8 +1334,8 @@ function renderTimeline() {
           hideSnapGuide();
         }
         el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
-        el.querySelector('.a-clip-meta').textContent = `S${clip.slideIndex + 1} · Step ${clip.step + 1} · ${newDur.toFixed(1)}s${clip.loop ? ' · Loop' : ''}`;
-        drawClipWaveform(waveCanvas, clip.audioKey, Number(clip.trimStartSec) || 0, newDur, !!clip.loop);
+        el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(clip.startSec, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s`;
+        drawClipWaveform(waveCanvas, clip.audioKey, Number(clip.trimStartSec) || 0, newDur, false);
       };
       const onUp = async () => {
         hideSnapGuide();
@@ -903,7 +1344,7 @@ function renderTimeline() {
         if (newDur === origDur) return;
         const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
         if (cObj) cObj.durationSec = newDur;
-        renderInspector();
+        renderAll();
         const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -961,8 +1402,7 @@ function renderTimeline() {
         newStart = Math.max(0, Math.round(rawStart * 100) / 100);
         el.style.left = (newStart * pxPerSec) + 'px';
         const loc = timeToSlideOffset(newStart);
-        el.querySelector('.a-clip-meta').textContent = `S${loc.slideIndex + 1} · Step ${loc.stepIndex + 1} · ${(Number(clip.durationSec) || 5).toFixed(1)}s${clip.acrossSlides ? ' · BGM' : ''} `;
-        el.querySelector('.a-clip-meta').textContent = `S${loc.slideIndex + 1} · Step ${loc.stepIndex + 1} · ${clipDur.toFixed(1)}s${clip.loop ? ' · Loop' : ''}`;
+        el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(newStart, clipDur, loc.slideIndex, false, clip.endSlide)} · ${clipDur.toFixed(1)}s`;
       };
 
       const onUp = async () => {
@@ -987,7 +1427,7 @@ function renderTimeline() {
         }
         renderAll();
 
-        const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
+        await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -996,9 +1436,6 @@ function renderTimeline() {
             delayMs: delayAfterStepMs,
           }),
         });
-        if (r.ok) {
-          showToast(`Moved to Slide ${loc.slideIndex + 1} · ${fmtTime(newStart)} `);
-        }
       };
 
       window.addEventListener('mousemove', onMove);
