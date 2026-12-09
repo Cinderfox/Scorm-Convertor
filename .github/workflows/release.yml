@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       test_version:
-        description: 'Version to stamp for manual macOS DMG build (e.g. 1.0.16). No GitHub Release is created.'
+        description: 'Version to stamp for manual Windows EXE + macOS DMG build (e.g. 1.0.16). No GitHub Release is created.'
         required: true
         default: '1.0.16'
 
@@ -16,7 +16,6 @@ permissions:
 
 jobs:
   build-windows:
-    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,20 +31,33 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-windows-desktop.txt pyinstaller
 
-      - name: Stamp APP_VERSION from tag
+      - name: Stamp APP_VERSION
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.test_version }}".TrimStart('v')
+          } else {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          }
           (Get-Content app.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$ver`"" | Set-Content app.py -NoNewline
 
       - name: Build SCORM_Studio.exe
         run: pyinstaller --clean build.spec
 
       - name: Publish GitHub Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: dist/SCORM_Studio.exe
           generate_release_notes: true
+
+      - name: Upload Windows EXE as Artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCORM_Studio_Windows-${{ inputs.test_version }}
+          path: dist/SCORM_Studio.exe
+          retention-days: 7
 
   build-macos:
     runs-on: macos-latest
@@ -99,10 +111,10 @@ jobs:
           files: dist/SCORM_Studio_macOS.dmg
           generate_release_notes: true
 
-      - name: Upload macOS DMG as Test Artifact
+      - name: Upload macOS DMG as Artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: SCORM_Studio_macOS-test-${{ inputs.test_version }}
+          name: SCORM_Studio_macOS-${{ inputs.test_version }}
           path: dist/SCORM_Studio_macOS.dmg
           retention-days: 7
