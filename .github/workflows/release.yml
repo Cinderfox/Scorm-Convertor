@@ -9,7 +9,7 @@ on:
       test_version:
         description: 'Version to stamp for manual Windows EXE + macOS DMG build (e.g. 1.0.14 to test updating to v1.0.15). No GitHub Release is created.'
         required: true
-        default: '1.0.14'
+        default: '1.0.15'
 
 permissions:
   contents: write

@@ -30,14 +30,10 @@ temp_upload/
 temp_export/
 test_unzip/
 output/
-uploads/
-studio_state.json
-DM_C02_S12_Project_Review/
 
 # Experimental / Scratch workspaces and debug scripts
 scratch/
 SCRATCH/
-desktop_app/scratch/
 
 # Large presentations, media uploads, and test/SCORM archives
 *.pptx
@@ -56,4 +52,3 @@ test.zip
 .idea/
 .DS_Store
 Thumbs.db
-
