@@ -483,18 +483,41 @@ def _ssl_context():
 def api_update_check():
     if os.environ.get("VERCEL"):
         return jsonify({"supported": False, "current": APP_VERSION})
+    asset_name = "SCORM_Studio_macOS.dmg" if sys.platform == "darwin" else "SCORM_Studio.exe"
+    asset_ext = ".dmg" if sys.platform == "darwin" else ".exe"
     try:
-        req = urllib.request.Request(
-            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "SCORM-Studio-Updater"},
-        )
-        with urllib.request.urlopen(req, timeout=6, context=_ssl_context()) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        latest = str(data.get("tag_name") or "").lstrip("vV")
-        assets = data.get("assets") or []
-        asset_ext = ".dmg" if sys.platform == "darwin" else ".exe"
-        pkg_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(asset_ext)), None)
-        dl_url = pkg_asset.get("browser_download_url") if pkg_asset else None
+        latest = ""
+        dl_url = None
+        asset_size = 0
+        release_url = f"https://github.com/{GITHUB_REPO}/releases/latest"
+        try:
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "SCORM-Studio-Updater"},
+            )
+            with urllib.request.urlopen(req, timeout=6, context=_ssl_context()) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            latest = str(data.get("tag_name") or "").lstrip("vV")
+            assets = data.get("assets") or []
+            pkg_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(asset_ext)), None)
+            dl_url = pkg_asset.get("browser_download_url") if pkg_asset else None
+            asset_size = (pkg_asset.get("size") or 0) if pkg_asset else 0
+            release_url = data.get("html_url") or release_url
+        except Exception:
+            # Fallback to web redirect (avoids api.github.com 60 req/hr IP rate limit)
+            req = urllib.request.Request(
+                f"https://github.com/{GITHUB_REPO}/releases/latest",
+                headers={"User-Agent": "SCORM-Studio-Updater"},
+                method="HEAD",
+            )
+            with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+                final_url = resp.geturl() or ""
+            tag = final_url.rstrip("/").split("/")[-1] if "/releases/tag/" in final_url else ""
+            latest = tag.lstrip("vV")
+            if latest:
+                release_url = final_url
+                dl_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}"
+
         has_update = bool(latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION) and (dl_url or not getattr(sys, "frozen", False)))
         return jsonify({
             "supported": True,
@@ -505,8 +528,8 @@ def api_update_check():
             "latest": latest or APP_VERSION,
             "hasUpdate": has_update,
             "downloadUrl": dl_url,
-            "assetSize": (pkg_asset.get("size") or 0) if pkg_asset else 0,
-            "releaseUrl": data.get("html_url"),
+            "assetSize": asset_size,
+            "releaseUrl": release_url,
         })
     except Exception as e:
         return jsonify({
@@ -578,6 +601,7 @@ def api_update_apply():
                     except OSError:
                         pass
 
+                curl_ok = False
                 curl_bin = shutil.which("curl")
                 if curl_bin:
                     proc = subprocess.Popen(
@@ -595,10 +619,16 @@ def api_update_apply():
                             except OSError:
                                 pass
                         time.sleep(0.15)
-                    if proc.returncode != 0:
-                        err_msg = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
-                        raise RuntimeError(err_msg or f"curl exited with code {proc.returncode}")
-                else:
+                    if proc.returncode == 0 and os.path.exists(new_dmg) and os.path.getsize(new_dmg) >= 1024 * 100:
+                        curl_ok = True
+                    else:
+                        try:
+                            if os.path.exists(new_dmg):
+                                os.remove(new_dmg)
+                        except OSError:
+                            pass
+
+                if not curl_ok:
                     req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
                     with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as resp, open(new_dmg, "wb") as out_f:
                         total_len = int(resp.headers.get("Content-Length") or expected_size or 0)
