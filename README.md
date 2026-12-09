@@ -56,14 +56,22 @@ ppt-to-html/
 
 ## Quick Start
 
+### One-Time Environment Setup
+
+```powershell
+cd ppt-to-html
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Or with uv:
+# uv venv --python 3.13
+# uv pip install -r requirements.txt
+```
+
 ### 1. Web App (Windows / Linux / macOS)
 
 ```powershell
-# Install web dependencies
-pip install -r requirements.txt
-
 # Start the server (port 8095)
-python app.py
+.venv\Scripts\python.exe app.py
 
 # Or with hot reload (debug mode) on port 8095:
 .venv\Scripts\python.exe -m flask --app app run --host 0.0.0.0 --port 8095 --debug
@@ -110,13 +118,13 @@ Output: `dist/SCORM_Studio_macOS.dmg`.
 > xattr -cr /Applications/SCORM\ Studio.app
 > ```
 
-#### Automated Releases & One-Click Updates
-Push a version tag to GitHub:
+#### Automated Releases & Manual CI Builds
+Push a version tag to GitHub to publish a release:
 ```powershell
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.16
+git push origin v1.0.16
 ```
-GitHub Actions (`.github/workflows/release.yml`) stamps `APP_VERSION` in `app.py`, builds `SCORM_Studio.exe` (Windows) and `SCORM_Studio_macOS.dmg` (macOS), and publishes the GitHub Release. Running desktop apps check `/api/update/check` on startup and show a one-click **Update** button when a new release is available.
+GitHub Actions (`.github/workflows/release.yml`) stamps `APP_VERSION` in `app.py`, builds `SCORM_Studio.exe` (Windows) and `SCORM_Studio_macOS.dmg` (macOS), and publishes the GitHub Release. Running desktop apps check for updates on startup and auto-update when a newer release is available. You can also trigger **Actions -> Build & Release Desktop App -> Run workflow** manually to build both artifacts without publishing a release.
 
 ---
 
