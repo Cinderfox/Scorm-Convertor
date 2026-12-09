@@ -14,7 +14,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.15"
+APP_VERSION = "1.0.16"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):

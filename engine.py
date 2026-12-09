@@ -2452,6 +2452,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function pauseActiveAudio() {
+      while (activeAudioTimers.length) {
+        clearTimeout(activeAudioTimers.pop());
+      }
       activeAudioPlayers.forEach(entry => {
         if (!entry || !entry.audio) return;
         if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
@@ -2501,7 +2504,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       const resume = () => {
         _audioUnlockHooked = false;
         activeAudioPlayers.forEach(entry => {
-          if (entry && entry.audio && entry.audio.paused) {
+          if (entry && entry.audio && entry.audio.paused && !entry.pausedByUser) {
             entry.audio.play().catch(() => {});
           }
         });
