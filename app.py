@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.14"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -470,6 +470,15 @@ def _ver_tuple(v):
     return tuple(nums)
 
 
+def _ssl_context():
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 @app.route('/api/update/check', methods=['GET'])
 def api_update_check():
     if os.environ.get("VERCEL"):
@@ -479,7 +488,7 @@ def api_update_check():
             f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
             headers={"Accept": "application/vnd.github+json", "User-Agent": "SCORM-Studio-Updater"},
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with urllib.request.urlopen(req, timeout=6, context=_ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         latest = str(data.get("tag_name") or "").lstrip("vV")
         assets = data.get("assets") or []
@@ -549,12 +558,76 @@ def api_update_apply():
             return Response(f"Git update failed: {e}", status=500)
 
     if sys.platform == "darwin":
-        import webbrowser
-        target_url = dl_url or payload.get("releaseUrl")
-        if not target_url:
+        if not dl_url:
             return Response("No .dmg asset URL found in release.", status=400)
-        webbrowser.open(target_url)
-        return jsonify({"status": "browser", "mode": "dmg", "url": target_url})
+        if _UPDATE_PROGRESS.get("state") in ("downloading", "relaunching"):
+            return jsonify({"status": "started", "mode": "dmg"})
+
+        _UPDATE_PROGRESS.update({"state": "downloading", "downloaded": 0, "total": 0, "pct": 0, "error": None})
+
+        def _run_mac_update():
+            try:
+                tmp_dir = tempfile.gettempdir()
+                new_dmg = os.path.join(tmp_dir, "SCORM_Studio_update.dmg")
+                req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
+                with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as resp, open(new_dmg, "wb") as out_f:
+                    total_len = int(resp.headers.get("Content-Length") or 0)
+                    _UPDATE_PROGRESS["total"] = total_len
+                    downloaded = 0
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        _UPDATE_PROGRESS["downloaded"] = downloaded
+                        if total_len > 0:
+                            _UPDATE_PROGRESS["pct"] = min(99, int((downloaded * 100) / total_len))
+
+                if total_len > 0 and downloaded < total_len:
+                    raise RuntimeError(f"Incomplete download ({downloaded}/{total_len} bytes)")
+
+                _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
+                exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+                app_bundle = os.path.abspath(os.path.join(exe_dir, "..", ".."))
+                if not app_bundle.endswith(".app"):
+                    app_bundle = "/Applications/SCORM Studio.app"
+                mnt_dir = os.path.join(tmp_dir, "scorm_studio_dmg_mnt")
+                sh_path = os.path.join(tmp_dir, "scorm_studio_swap.sh")
+                with open(sh_path, "w", encoding="utf-8") as sf:
+                    sf.write(
+                        "#!/bin/bash\n"
+                        "sleep 1\n"
+                        f'MNT="{mnt_dir}"\n'
+                        f'DMG="{new_dmg}"\n'
+                        f'APP="{app_bundle}"\n'
+                        'mkdir -p "$MNT"\n'
+                        'hdiutil detach "$MNT" -quiet 2>/dev/null || true\n'
+                        'if hdiutil attach "$DMG" -nobrowse -quiet -mountpoint "$MNT"; then\n'
+                        '  SRC="$MNT/SCORM Studio.app"\n'
+                        '  if [ -d "$SRC" ]; then\n'
+                        '    rm -rf "$APP"\n'
+                        '    ditto "$SRC" "$APP"\n'
+                        '    xattr -cr "$APP" 2>/dev/null || true\n'
+                        '  fi\n'
+                        '  hdiutil detach "$MNT" -quiet 2>/dev/null || true\n'
+                        'fi\n'
+                        'rm -f "$DMG" "$0"\n'
+                        'open -n "$APP"\n'
+                    )
+                os.chmod(sh_path, 0o755)
+                clean_env = {
+                    k: v for k, v in os.environ.items()
+                    if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
+                }
+                clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+                subprocess.Popen(["/bin/bash", sh_path], env=clean_env, start_new_session=True, close_fds=True)
+                threading.Timer(1.0, _shutdown_for_update).start()
+            except Exception as e:
+                _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})
+
+        threading.Thread(target=_run_mac_update, daemon=True).start()
+        return jsonify({"status": "started", "mode": "dmg"})
 
     if not dl_url:
         return Response("No .exe asset URL found in release.", status=400)
@@ -569,7 +642,7 @@ def api_update_apply():
             tmp_dir = tempfile.gettempdir()
             new_exe = os.path.join(tmp_dir, "SCORM_Studio_update.exe")
             req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
-            with urllib.request.urlopen(req, timeout=20) as resp, open(new_exe, "wb") as out_f:
+            with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as resp, open(new_exe, "wb") as out_f:
                 total_len = int(resp.headers.get("Content-Length") or 0)
                 _UPDATE_PROGRESS["total"] = total_len
                 downloaded = 0
@@ -718,9 +791,23 @@ def api_studio_state():
         raw_dom = s.get("domHtml", "") or ""
         auto_title = ""
         if not (s.get("tocTitle") or "").strip() and raw_dom:
-            txt_only = re.sub(r'<[^>]+>', ' ', raw_dom)
-            txt_only = re.sub(r'\s+', ' ', txt_only).strip()
-            auto_title = txt_only[:60] if txt_only else f"Slide {idx + 1}"
+            best_fs = -1.0
+            best_txt = ""
+            for m_el in re.finditer(r'<(?:p|span)\b([^>]*)>(.*?)</(?:p|span)>', raw_dom, flags=re.I | re.S):
+                attrs, inner = m_el.group(1), m_el.group(2)
+                t_clean = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', inner)).strip()
+                if len(t_clean) < 2 or len(t_clean) > 80:
+                    continue
+                fs_m = re.search(r'font-size\s*:\s*([0-9.]+)', attrs, flags=re.I)
+                fs = float(fs_m.group(1)) if fs_m else 0.0
+                if fs > best_fs:
+                    best_fs = fs
+                    best_txt = t_clean
+            if best_txt:
+                auto_title = best_txt
+            else:
+                txt_only = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', raw_dom)).strip()
+                auto_title = txt_only[:60] if txt_only else f"Slide {idx + 1}"
         include_dom = (idx == 0)
         slides_summary.append({
             "index": idx,
@@ -748,6 +835,7 @@ def api_studio_state():
             "isQuiz": bool(s.get("isQuiz", False)),
             "correctTriggers": s.get("correctTriggers", []),
             "tocTitle": s.get("tocTitle", ""),
+            "tocHidden": bool(s.get("tocHidden", False)),
             "tocLevel": (1 if s.get("tocLevel") == "child" else (0 if s.get("tocLevel") in (None, "", "topic") else max(0, int(s.get("tocLevel") or 0)))),
             "transition": s.get("transition", {"type": "none", "dur": 600}),
         })
@@ -840,7 +928,24 @@ def api_studio_list_projects():
     return jsonify({
         "activeId": idx.get("active_id") or active_presentation.get("project_id", "default"),
         "projects": deduped,
+        "outputDir": os.path.abspath(OUTPUT_DIR),
     })
+
+
+@app.route('/api/studio/open-output', methods=['POST'])
+def api_studio_open_output():
+    target = os.path.abspath(OUTPUT_DIR)
+    os.makedirs(target, exist_ok=True)
+    try:
+        if sys.platform == "win32":
+            os.startfile(target)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", target])
+        else:
+            subprocess.Popen(["xdg-open", target])
+        return jsonify({"status": "ok", "path": target})
+    except Exception as e:
+        return Response(f"Could not open output folder: {e}", status=500)
 
 
 @app.route('/api/studio/projects/<project_id>/thumb', methods=['GET'])
@@ -1176,6 +1281,7 @@ def api_studio_save_toc():
             continue
         if 0 <= idx < len(slides):
             slides[idx]["tocTitle"] = str(item.get("tocTitle") or "").strip()[:120]
+            slides[idx]["tocHidden"] = bool(item.get("tocHidden", False))
             lvl = item.get("tocLevel")
             if lvl == "child":
                 slides[idx]["tocLevel"] = 1
@@ -1186,8 +1292,10 @@ def api_studio_save_toc():
                     slides[idx]["tocLevel"] = max(0, int(lvl))
                 except (TypeError, ValueError):
                     slides[idx]["tocLevel"] = 0
+    ps = active_presentation.setdefault("player_settings", dict(DEFAULT_PLAYER_SETTINGS))
+    ps["tocFinalized"] = True
     _save_studio_state()
-    return jsonify({"status": "success", "count": len(items)})
+    return jsonify({"status": "success", "count": len(items), "tocFinalized": True})
 
 
 @app.route('/api/studio/slide/<int:slide_idx>/step/<int:step_idx>', methods=['GET'])
@@ -1536,6 +1644,95 @@ def handle_download_scorm():
         as_attachment=True,
         download_name=f"{pptx_name}_{suffix}.zip",
     )
+
+
+@app.route('/api/studio/export/save', methods=['POST'])
+def api_studio_export_save():
+    """Open native Save-As dialog when running inside pywebview (Windows/macOS), else fall back to browser download."""
+    _load_persisted_state()
+    payload = request.get_json(silent=True) or {}
+    kind = str(payload.get("kind") or "scorm2004").strip()
+    if not active_presentation.get("slide_meta_list"):
+        return Response("No active presentation loaded.", status=404)
+
+    win = None
+    save_dialog_const = 30
+    try:
+        import webview
+        wins = list(getattr(webview, "windows", []) or [])
+        if wins:
+            win = wins[0]
+            fd_enum = getattr(webview, "FileDialog", None)
+            save_dialog_const = getattr(fd_enum, "SAVE", None) or getattr(webview, "SAVE_DIALOG", 30)
+    except Exception:
+        win = None
+
+    if win is None:
+        return jsonify({"status": "browser"})
+
+    pptx_name = active_presentation.get("name", "presentation") or "presentation"
+    if kind == "scorm12":
+        default_name = f"{pptx_name}_SCORM12.zip"
+        file_types = ("SCORM 1.2 ZIP (*.zip)",)
+    elif kind == "html":
+        default_name = f"{pptx_name}.html"
+        file_types = ("HTML Document (*.html)",)
+    elif kind == "project":
+        default_name = f"{pptx_name}.scormproj"
+        file_types = ("SCORM Studio Project (*.scormproj)",)
+    else:
+        kind = "scorm2004"
+        default_name = f"{pptx_name}_SCORM2004.zip"
+        file_types = ("SCORM 2004 ZIP (*.zip)",)
+
+    chosen = win.create_file_dialog(save_dialog_const, save_filename=default_name, file_types=file_types)
+    if not chosen:
+        return jsonify({"status": "cancelled"})
+    save_path = chosen[0] if isinstance(chosen, (list, tuple)) else str(chosen)
+    if not save_path:
+        return jsonify({"status": "cancelled"})
+
+    if kind == "project":
+        import zipfile
+        _save_studio_state(dirty=active_presentation.get("dirty", True), save_media=True)
+        pid = active_presentation.get("project_id") or "default"
+        _, pstate, passets, _ = _project_paths(pid)
+        with zipfile.ZipFile(save_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            if os.path.exists(pstate):
+                zf.write(pstate, "studio_state.json")
+            elif os.path.exists(STATE_FILE):
+                zf.write(STATE_FILE, "studio_state.json")
+            if os.path.exists(passets):
+                for fname in os.listdir(passets):
+                    fpath = os.path.join(passets, fname)
+                    if os.path.isfile(fpath):
+                        zf.write(fpath, f"assets/{fname}")
+        return jsonify({"status": "saved", "path": save_path})
+
+    _ensure_outputs_fresh()
+    html_content = active_presentation.get("html")
+    slide_meta_list = active_presentation.get("slide_meta_list") or []
+    media = active_presentation.get("media") or {}
+    audio_data = active_presentation.get("audio_data") or {}
+    if not html_content:
+        return Response("No converted presentation found.", status=404)
+
+    if kind == "html":
+        with open(save_path, "w", encoding="utf-8") as hf:
+            hf.write(html_content)
+        return jsonify({"status": "saved", "path": save_path})
+
+    scorm_ver = "1.2" if kind == "scorm12" else "2004"
+    build_b2b_scorm_zip_package(
+        pptx_name,
+        html_content,
+        save_path,
+        slide_meta_list=slide_meta_list,
+        video_data_obj=media,
+        scorm_version=scorm_ver,
+        audio_data_obj=audio_data,
+    )
+    return jsonify({"status": "saved", "path": save_path})
 
 
 if __name__ == "__main__":

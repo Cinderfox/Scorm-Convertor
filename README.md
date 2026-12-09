@@ -105,18 +105,18 @@ hdiutil create -volname "SCORM Studio" -srcfolder dist/dmg_stage -ov -format UDZ
 ```
 Output: `dist/SCORM_Studio_macOS.dmg`.
 
-> **macOS Gatekeeper note (unsigned builds):** On first launch of a downloaded `.dmg`, macOS may warn about an unidentified developer. Right-click `SCORM Studio.app` → **Open**, or run:
+> **macOS Gatekeeper note (unsigned builds):** After opening `SCORM_Studio_macOS.dmg` and dragging `SCORM Studio.app` into **Applications**, run this once in Terminal if macOS blocks the app from opening:
 > ```bash
-> xattr -cr "/Applications/SCORM Studio.app"
+> xattr -cr /Applications/SCORM\ Studio.app
 > ```
 
 #### Automated Releases & One-Click Updates
 Push a version tag to GitHub:
 ```powershell
 git tag v1.0.1
-git push github v1.0.1
+git push origin v1.0.1
 ```
-GitHub Actions (`.github/workflows/release.yml`) stamps `APP_VERSION` in `app.py`, builds `SCORM_Studio.exe`, and publishes the GitHub Release. Running desktop apps check `/api/update/check` on startup and show a one-click **Update** button when a new release is available.
+GitHub Actions (`.github/workflows/release.yml`) stamps `APP_VERSION` in `app.py`, builds `SCORM_Studio.exe` (Windows) and `SCORM_Studio_macOS.dmg` (macOS), and publishes the GitHub Release. Running desktop apps check `/api/update/check` on startup and show a one-click **Update** button when a new release is available.
 
 ---
 

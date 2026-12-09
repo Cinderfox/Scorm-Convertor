@@ -273,12 +273,57 @@ function wireHeaderProjectAndPreviewControls() {
     closeBtn._wired = true;
     closeBtn.onclick = closePreviewModal;
   }
+  async function _saveExportWithPicker(kind, fallbackUrl) {
+    try {
+      const res = await fetch('/api/studio/export/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status === 'saved') {
+          showToast(`Saved to ${data.path}`);
+          return;
+        }
+        if (data.status === 'cancelled') return;
+      }
+    } catch (_) {}
+
+    if (typeof window.showSaveFilePicker === 'function') {
+      const projName = (studioState && studioState.name ? studioState.name : 'presentation').trim() || 'presentation';
+      const metaMap = {
+        scorm2004: { name: `${projName}_SCORM2004.zip`, desc: 'SCORM 2004 ZIP', accept: { 'application/zip': ['.zip'] } },
+        scorm12: { name: `${projName}_SCORM12.zip`, desc: 'SCORM 1.2 ZIP', accept: { 'application/zip': ['.zip'] } },
+        html: { name: `${projName}.html`, desc: 'HTML Document', accept: { 'text/html': ['.html'] } },
+        project: { name: `${projName}.scormproj`, desc: 'SCORM Studio Project', accept: { 'application/octet-stream': ['.scormproj'] } },
+      };
+      const cfg = metaMap[kind] || metaMap.scorm2004;
+      try {
+        const fileHandle = await window.showSaveFilePicker({
+          suggestedName: cfg.name,
+          types: [{ description: cfg.desc, accept: cfg.accept }],
+        });
+        showToast('Preparing export...');
+        const dlRes = await fetch(fallbackUrl);
+        if (!dlRes.ok) throw new Error(await dlRes.text());
+        const blob = await dlRes.blob();
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast(`Saved ${fileHandle.name}`);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    window.location.href = fallbackUrl;
+  }
+
   const btnExportProj = document.getElementById('btn-export-proj');
   if (btnExportProj && !btnExportProj._wired) {
     btnExportProj._wired = true;
-    btnExportProj.onclick = () => {
-      window.location.href = '/api/studio/project/export';
-    };
+    btnExportProj.onclick = () => _saveExportWithPicker('project', '/api/studio/project/export');
   }
   const inputImportProj = document.getElementById('input-import-proj');
   if (inputImportProj && !inputImportProj._wired) {
@@ -305,6 +350,16 @@ function wireHeaderProjectAndPreviewControls() {
     expBtn._wired = true;
     expBtn.onclick = (e) => {
       e.stopPropagation();
+      const ps = (studioState && studioState.playerSettings) || {};
+      if (ps.showMenu !== false && !ps.tocFinalized) {
+        expMenu.classList.remove('open');
+        expBtn.setAttribute('aria-expanded', 'false');
+        showToast('Please review and save the Module Outline (TOC) before exporting');
+        if (typeof openTocEditorModal === 'function') {
+          openTocEditorModal('Please review your Table of Contents and click "Save & Finalize TOC" below to continue exporting (or turn off Show Lesson Outline in SCORM settings).');
+        }
+        return;
+      }
       const open = expMenu.classList.toggle('open');
       expBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
@@ -313,7 +368,16 @@ function wireHeaderProjectAndPreviewControls() {
       expBtn.setAttribute('aria-expanded', 'false');
     });
     expMenu.querySelectorAll('a').forEach(a => {
-      a.addEventListener('click', () => { expMenu.classList.remove('open'); });
+      a.addEventListener('click', (ev) => {
+        expMenu.classList.remove('open');
+        expBtn.setAttribute('aria-expanded', 'false');
+        const href = a.getAttribute('href') || '';
+        let kind = 'scorm2004';
+        if (href.includes('version=1.2')) kind = 'scorm12';
+        else if (href.includes('/download/html')) kind = 'html';
+        ev.preventDefault();
+        _saveExportWithPicker(kind, href);
+      });
     });
   }
 }

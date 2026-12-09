@@ -491,6 +491,17 @@ async function loadProjectsHub() {
     const data = await r.json();
     _hubProjects = data.projects || [];
     _hubActiveId = data.activeId || '';
+    const outBtn = document.getElementById('btn-output-dir');
+    if (outBtn && data.outputDir) {
+      outBtn.title = `${data.outputDir} (click to open)`;
+      outBtn.style.display = 'flex';
+      if (!outBtn._wired) {
+        outBtn._wired = true;
+        outBtn.onclick = async () => {
+          await fetch('/api/studio/open-output', { method: 'POST' }).catch(() => {});
+        };
+      }
+    }
     clearHubLoadingSkeleton();
     const openBtn = document.getElementById('btn-open-studio');
     if (openBtn && _hubProjects.length) openBtn.style.display = 'inline-flex';

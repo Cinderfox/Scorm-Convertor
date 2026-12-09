@@ -2224,7 +2224,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       top: 0;
       bottom: 0;
       width: 1px;
-      background: #64748b;
+      background: #94a3b8;
       pointer-events: none;
     }
     .toc-thread-line.from-parent {
@@ -2236,8 +2236,8 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       height: 50%;
       width: 10px;
       box-sizing: border-box;
-      border-left: 1px solid #64748b;
-      border-bottom: 1px solid #64748b;
+      border-left: 1px solid #94a3b8;
+      border-bottom: 1px solid #94a3b8;
       border-bottom-left-radius: 7px;
       pointer-events: none;
     }
@@ -2923,6 +2923,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         return (rawLvl === 'child') ? 1 : ((rawLvl === 'topic' || !rawLvl) ? 0 : Math.max(0, parseInt(rawLvl, 10) || 0));
       });
       slideMeta.forEach((m, idx) => {
+        if (m && m.tocHidden) return;
         const btn = document.createElement('button');
         const depth = depths[idx];
         const visited = visitedSlidesSet.has(idx);
@@ -2937,14 +2938,19 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         const graphW = depth === 0 ? 14 : (baseX + depth * laneStep - 10);
         const hasMoreInLane = (c) => {
           for (let j = idx + 1; j < depths.length; j++) {
+            if (slideMeta[j] && slideMeta[j].tocHidden) continue;
             if (depths[j] <= c) return false;
             if (depths[j] === c + 1) return true;
           }
           return false;
         };
+        let nextVisibleIdx = -1;
+        for (let j = idx + 1; j < depths.length; j++) {
+          if (!(slideMeta[j] && slideMeta[j].tocHidden)) { nextVisibleIdx = j; break; }
+        }
         let graphHtml = '';
         if (depth === 0) {
-          if (idx + 1 < depths.length && depths[idx + 1] > 0) {
+          if (nextVisibleIdx >= 0 && depths[nextVisibleIdx] > 0) {
             graphHtml += `<span class="toc-thread-line from-parent" style="left:${baseX}px;"></span>`;
           }
         } else {

@@ -74,9 +74,16 @@ function _slideThumbVideoHtml(s) {
   return `<video preload="metadata" muted playsinline src="/api/studio/video/${encodeURIComponent(s.videoKey)}#t=0.5" style="position:absolute;left:${s.left || 0}%;top:${s.top || 0}%;width:${s.width || 100}%;height:${s.height || 100}%;object-fit:contain;background:#000;z-index:20;pointer-events:none;"></video>`;
 }
 
-function openTocEditorModal() {
+function openTocEditorModal(reasonMsg = '') {
   const slides = studioState.slides || [];
   if (!slides.length) return;
+  const reason = (typeof reasonMsg === 'string') ? reasonMsg : '';
+  const reasonBannerHtml = reason
+    ? `<div style="padding:9px 18px;background:rgba(224,172,115,0.14);border-bottom:1px solid rgba(224,172,115,0.35);color:var(--accent,#e0ac73);font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;">
+         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+         <span>${escapeHtml(reason)}</span>
+       </div>`
+    : '';
   let ov = document.getElementById('toc-editor-modal');
   if (ov) ov.remove();
   ov = document.createElement('div');
@@ -90,23 +97,29 @@ function openTocEditorModal() {
     return `
       <div class="toc-ed-thumb-card" data-idx="${idx}" style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;padding:6px;border-radius:8px;border:1px solid var(--border-subtle);background:var(--bg-canvas);cursor:pointer;">
         <div class="toc-ed-thumb" data-zoom-idx="${idx}" title="Click to expand Slide ${idx + 1}" style="position:relative;width:160px;height:${Math.round(sh * scale)}px;border-radius:5px;overflow:hidden;border:1px solid var(--border-strong);background:#ffffff;cursor:zoom-in;">
-          <div style="width:${sw}px;height:${sh}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;position:relative;">${s.domHtml || ''}${_slideThumbVideoHtml(s)}</div>
+          <div class="toc-ed-thumb-inner" style="width:${sw}px;height:${sh}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;position:relative;">${s.domHtml || ''}${_slideThumbVideoHtml(s)}</div>
         </div>
         <span style="font-size:10.5px;font-weight:600;color:var(--text-secondary);padding-left:2px;">Slide ${idx + 1}</span>
       </div>
     `;
   }).join('');
 
+  const _eyeOnSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const _eyeOffSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  const _autofillSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
   const outlineHtml = slides.map((s, idx) => {
     const autoTitle = _autoExtractSlideTitle(s, idx);
     const hasCustom = !!(s.tocTitle && s.tocTitle.trim());
     const val = hasCustom ? s.tocTitle.trim() : autoTitle;
     const depth = _tocDepth(s.tocLevel);
+    const isHidden = !!s.tocHidden;
     return `
-      <div class="toc-ed-row" data-idx="${idx}" data-depth="${depth}" style="display:flex;align-items:center;gap:8px;padding:6px 10px;padding-left:${10 + depth * 20}px;border-radius:8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);transition:padding-left 0.12s ease;">
+      <div class="toc-ed-row" data-idx="${idx}" data-depth="${depth}" data-hidden="${isHidden ? '1' : '0'}" style="display:flex;align-items:center;gap:6px;padding:6px 10px;padding-left:${10 + depth * 20}px;border-radius:8px;background:var(--bg-canvas);border:1px solid var(--border-subtle);opacity:${isHidden ? '0.48' : '1'};transition:padding-left 0.12s ease, opacity 0.12s ease;">
         <span class="toc-ed-num" style="font-size:11px;font-weight:700;color:var(--text-muted);font-variant-numeric:tabular-nums;min-width:18px;text-align:center;flex-shrink:0;"></span>
-        <input type="text" class="toc-ed-title" maxlength="120" value="${escapeHtml(val)}" data-auto="${escapeHtml(autoTitle)}" style="flex:1;min-width:0;padding:4px 7px;font-size:${depth === 0 ? '13px' : '12px'};font-weight:${depth === 0 ? '600' : '400'};background:transparent;color:${depth === 0 ? 'var(--text-primary)' : 'var(--text-secondary)'};border:1px solid transparent;border-radius:5px;outline:none;" />
+        <input type="text" class="toc-ed-title" maxlength="120" value="${escapeHtml(val)}" data-auto="${escapeHtml(autoTitle)}" style="flex:1;min-width:0;padding:4px 7px;font-size:${depth === 0 ? '13px' : '12px'};font-weight:${depth === 0 ? '600' : '400'};background:transparent;color:${depth === 0 ? 'var(--text-primary)' : 'var(--text-secondary)'};text-decoration:${isHidden ? 'line-through' : 'none'};border:1px solid transparent;border-radius:5px;outline:none;" />
+        <button type="button" class="btn btn-sm toc-ed-reset-btn" title="Restore auto-detected slide title" style="padding:3px 6px;opacity:0.72;flex-shrink:0;">${_autofillSvg}</button>
         <span style="font-size:10px;font-weight:600;color:var(--text-muted);background:rgba(255,255,255,0.04);border:1px solid var(--border-subtle);padding:2px 6px;border-radius:4px;white-space:nowrap;flex-shrink:0;">Slide ${idx + 1}</span>
+        <button type="button" class="btn btn-sm toc-ed-vis-btn" title="${isHidden ? 'Excluded from TOC (click to include)' : 'Included in TOC (click to exclude)'}" style="padding:3px 6px;opacity:${isHidden ? '0.9' : '0.75'};color:${isHidden ? 'var(--danger,#ef4444)' : 'var(--text-secondary)'};flex-shrink:0;">${isHidden ? _eyeOffSvg : _eyeOnSvg}</button>
         <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
           <button type="button" class="btn btn-sm toc-ed-outdent-btn" title="Outdent (Shift+Tab)" style="padding:2px 6px;font-size:10.5px;opacity:0.75;">&#8592;</button>
           <button type="button" class="btn btn-sm toc-ed-indent-btn" title="Indent (Tab)" style="padding:2px 6px;font-size:10.5px;opacity:0.75;">&#8594;</button>
@@ -120,12 +133,13 @@ function openTocEditorModal() {
       <div style="padding:14px 18px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:12px;">
         <div>
           <div style="font-size:15px;font-weight:700;">Module Outline (Table of Contents)</div>
-          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">Headers were auto-picked from each slide. Edit directly in the outline, press <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Tab</kbd> / <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Shift+Tab</kbd> to indent/outdent, and click any slide to expand.</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">Headers were auto-picked from each slide. Edit titles, press <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Tab</kbd> / <kbd style="padding:1px 4px;border:1px solid var(--border-strong);border-radius:3px;font-size:10px;">Shift+Tab</kbd> to indent, use the restore icon to auto-fill, or click the eye icon to hide slides from the TOC.</div>
         </div>
         <button type="button" class="modal-close-x" id="toc-ed-close" title="Close (Esc)" aria-label="Close">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
         </button>
       </div>
+      ${reasonBannerHtml}
       <div style="display:grid;grid-template-columns:196px 1fr;flex:1;min-height:0;overflow:hidden;">
         <div id="toc-ed-thumbs" style="padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;border-right:1px solid var(--border-subtle);background:var(--bg-canvas);">
           ${thumbsHtml}
@@ -135,6 +149,7 @@ function openTocEditorModal() {
         </div>
       </div>
       <div style="padding:12px 18px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:flex-end;gap:10px;">
+        <span id="toc-ed-warn" style="margin-right:auto;font-size:11.5px;color:#f87171;font-weight:500;display:none;"></span>
         <button type="button" class="btn btn-sm" id="toc-ed-cancel">Cancel</button>
         <button type="button" class="btn btn-primary btn-sm" id="toc-ed-save">Save &amp; Finalize TOC</button>
       </div>
@@ -144,12 +159,31 @@ function openTocEditorModal() {
   if (typeof resolveStageImages === 'function') resolveStageImages(ov);
 
   const rows = Array.from(ov.querySelectorAll('.toc-ed-row'));
+  const warnEl = document.getElementById('toc-ed-warn');
+  const syncEmptyWarn = (forceShow = false) => {
+    const emptyList = rows.filter(row => row.dataset.hidden !== '1' && !(row.querySelector('.toc-ed-title')?.value || '').trim());
+    if (warnEl) {
+      if (emptyList.length && (forceShow || warnEl.style.display !== 'none')) {
+        warnEl.textContent = `Please add a title for ${emptyList.length === 1 ? 'this slide' : `these ${emptyList.length} slides`}, or click the eye icon to hide ${emptyList.length === 1 ? 'it' : 'them'} from the TOC.`;
+        warnEl.style.display = 'inline';
+      } else if (!emptyList.length) {
+        warnEl.style.display = 'none';
+      }
+    }
+    return emptyList;
+  };
   const refreshRowNumbers = () => {
     let topicIdx = 0;
     rows.forEach(row => {
+      const isHidden = row.dataset.hidden === '1';
       const depth = Math.max(0, parseInt(row.dataset.depth, 10) || 0);
       const numEl = row.querySelector('.toc-ed-num');
       if (!numEl) return;
+      if (isHidden) {
+        numEl.textContent = '-';
+        numEl.style.opacity = '0.35';
+        return;
+      }
       if (depth === 0) {
         topicIdx++;
         numEl.textContent = topicIdx < 10 ? `0${topicIdx}` : String(topicIdx);
@@ -178,6 +212,31 @@ function openTocEditorModal() {
     const inp = row.querySelector('.toc-ed-title');
     const outBtn = row.querySelector('.toc-ed-outdent-btn');
     const inBtn = row.querySelector('.toc-ed-indent-btn');
+    const visBtn = row.querySelector('.toc-ed-vis-btn');
+    const resetBtn = row.querySelector('.toc-ed-reset-btn');
+    if (visBtn) {
+      visBtn.onclick = () => {
+        const nextHidden = row.dataset.hidden !== '1';
+        row.dataset.hidden = nextHidden ? '1' : '0';
+        row.style.opacity = nextHidden ? '0.48' : '1';
+        if (inp) inp.style.textDecoration = nextHidden ? 'line-through' : 'none';
+        visBtn.innerHTML = nextHidden ? _eyeOffSvg : _eyeOnSvg;
+        visBtn.title = nextHidden ? 'Excluded from TOC (click to include)' : 'Included in TOC (click to exclude)';
+        visBtn.style.color = nextHidden ? 'var(--danger,#ef4444)' : 'var(--text-secondary)';
+        visBtn.style.opacity = nextHidden ? '0.9' : '0.75';
+        refreshRowNumbers();
+        syncEmptyWarn(false);
+      };
+    }
+    if (resetBtn && inp) {
+      resetBtn.onclick = () => {
+        const autoVal = (inp.dataset.auto || _autoExtractSlideTitle(slides[rIdx], rIdx) || `Slide ${rIdx + 1}`).trim();
+        inp.value = autoVal;
+        inp.style.borderColor = 'var(--border-strong)';
+        syncEmptyWarn(false);
+        inp.focus();
+      };
+    }
     if (outBtn) {
       outBtn.onclick = () => {
         setRowDepth(row, Math.max(0, (parseInt(row.dataset.depth, 10) || 0) - 1));
@@ -201,6 +260,12 @@ function openTocEditorModal() {
         inp.style.borderColor = 'transparent';
         inp.style.background = 'transparent';
       };
+      inp.oninput = () => {
+        if ((inp.value || '').trim()) {
+          inp.style.borderColor = 'var(--border-strong)';
+        }
+        syncEmptyWarn(false);
+      };
       inp.onkeydown = (e) => {
         if (e.key === 'Tab') {
           e.preventDefault();
@@ -219,9 +284,12 @@ function openTocEditorModal() {
     }
   });
 
-  const openSlideZoom = (idx) => {
+  const openSlideZoom = async (idx) => {
     const s = slides[idx];
     if (!s) return;
+    if (!s._domLoaded && typeof ensureSlideDom === 'function') {
+      await ensureSlideDom(idx);
+    }
     let zoomOv = document.getElementById('toc-ed-zoom');
     if (zoomOv) zoomOv.remove();
     const sw = s.slideWidth || 1280;
@@ -252,7 +320,49 @@ function openTocEditorModal() {
     th.onclick = () => openSlideZoom(Number(th.dataset.zoomIdx));
   });
 
+  const thumbsScroll = document.getElementById('toc-ed-thumbs');
+  const mountTocThumb = async (card) => {
+    if (!card || card.dataset.tocMounted === '1') return;
+    card.dataset.tocMounted = '1';
+    const idx = Number(card.dataset.idx);
+    const s = slides[idx];
+    if (!s) return;
+    if (!s._domLoaded && typeof ensureSlideDom === 'function') {
+      await ensureSlideDom(idx);
+    }
+    const inner = card.querySelector('.toc-ed-thumb-inner');
+    if (inner && !inner.dataset.filled) {
+      inner.dataset.filled = '1';
+      inner.innerHTML = (s.domHtml || '') + _slideThumbVideoHtml(s);
+      if (typeof resolveStageImages === 'function') resolveStageImages(inner);
+    }
+    const rowInput = ov.querySelector(`.toc-ed-row[data-idx="${idx}"] .toc-ed-title`);
+    if (rowInput && !(s.tocTitle && s.tocTitle.trim())) {
+      const betterTitle = _autoExtractSlideTitle(s, idx);
+      if (betterTitle && rowInput.value === (rowInput.dataset.auto || '')) {
+        rowInput.value = betterTitle;
+        rowInput.dataset.auto = betterTitle;
+      }
+    }
+  };
+  let tocObs = null;
+  if (typeof IntersectionObserver !== 'undefined' && thumbsScroll) {
+    tocObs = new IntersectionObserver((entries) => {
+      entries.forEach(ent => {
+        if (!ent.isIntersecting) return;
+        mountTocThumb(ent.target);
+        tocObs.unobserve(ent.target);
+      });
+    }, { root: thumbsScroll, rootMargin: '240px 0px' });
+    ov.querySelectorAll('.toc-ed-thumb-card').forEach(card => tocObs.observe(card));
+  } else {
+    ov.querySelectorAll('.toc-ed-thumb-card').forEach(card => mountTocThumb(card));
+  }
+
+  let modalClosed = false;
   const closeModal = () => {
+    modalClosed = true;
+    if (tocObs) { tocObs.disconnect(); tocObs = null; }
     document.removeEventListener('keydown', onEsc);
     const z = document.getElementById('toc-ed-zoom');
     if (z) z.remove();
@@ -268,8 +378,64 @@ function openTocEditorModal() {
   document.getElementById('toc-ed-close').onclick = closeModal;
   document.getElementById('toc-ed-cancel').onclick = closeModal;
   ov.onclick = (e) => { if (e.target === ov) closeModal(); };
+
+  const saveBtnEl = document.getElementById('toc-ed-save');
+  const unloadedIndices = slides.map((s, idx) => (!s._domLoaded ? idx : -1)).filter(idx => idx >= 0);
+  if (unloadedIndices.length && saveBtnEl && typeof ensureSlideDom === 'function') {
+    let loadedDone = slides.length - unloadedIndices.length;
+    const syncSaveBtn = () => {
+      if (modalClosed || !saveBtnEl) return;
+      if (loadedDone < slides.length) {
+        saveBtnEl.disabled = true;
+        saveBtnEl.style.opacity = '0.55';
+        saveBtnEl.textContent = `Loading slides (${loadedDone}/${slides.length})…`;
+      } else {
+        saveBtnEl.disabled = false;
+        saveBtnEl.style.opacity = '';
+        saveBtnEl.textContent = 'Save & Finalize TOC';
+      }
+    };
+    syncSaveBtn();
+    let cursor = 0;
+    const worker = async () => {
+      while (!modalClosed && cursor < unloadedIndices.length) {
+        const idx = unloadedIndices[cursor++];
+        await ensureSlideDom(idx);
+        if (modalClosed) return;
+        const s = slides[idx];
+        const rowInput = ov.querySelector(`.toc-ed-row[data-idx="${idx}"] .toc-ed-title`);
+        if (rowInput && s && !(s.tocTitle && s.tocTitle.trim())) {
+          const betterTitle = _autoExtractSlideTitle(s, idx);
+          if (betterTitle && rowInput.value === (rowInput.dataset.auto || '')) {
+            rowInput.value = betterTitle;
+            rowInput.dataset.auto = betterTitle;
+          }
+        }
+        loadedDone += 1;
+        syncSaveBtn();
+      }
+    };
+    Promise.all(Array.from({ length: Math.min(6, unloadedIndices.length) }, worker));
+  }
+
   document.getElementById('toc-ed-save').onclick = async () => {
     const saveBtn = document.getElementById('toc-ed-save');
+    if (slides.some(s => !s._domLoaded)) {
+      showToast('Please wait until all slides finish loading');
+      return;
+    }
+    const emptyRows = syncEmptyWarn(true);
+    if (emptyRows.length) {
+      emptyRows.forEach(row => {
+        const tInp = row.querySelector('.toc-ed-title');
+        if (tInp) tInp.style.borderColor = '#ef4444';
+      });
+      const firstInp = emptyRows[0].querySelector('.toc-ed-title');
+      emptyRows[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (firstInp) firstInp.focus();
+      showToast(`Please add a title or hide ${emptyRows.length} empty slide${emptyRows.length > 1 ? 's' : ''} before saving`);
+      return;
+    }
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
     const items = rows.map(row => {
       const idx = Number(row.dataset.idx);
@@ -278,7 +444,8 @@ function openTocEditorModal() {
       const autoT = (tInp?.dataset.auto || '').trim();
       const tocTitle = (raw && raw !== autoT) ? raw : (slides[idx]?.tocTitle ? raw : '');
       const tocLevel = Math.max(0, parseInt(row.dataset.depth, 10) || 0);
-      return { index: idx, tocTitle, tocLevel };
+      const tocHidden = row.dataset.hidden === '1';
+      return { index: idx, tocTitle, tocLevel, tocHidden };
     });
     const res = await fetch('/api/studio/toc', {
       method: 'POST',
@@ -290,8 +457,11 @@ function openTocEditorModal() {
         if (slides[it.index]) {
           slides[it.index].tocTitle = it.tocTitle;
           slides[it.index].tocLevel = it.tocLevel;
+          slides[it.index].tocHidden = !!it.tocHidden;
         }
       });
+      studioState.playerSettings = studioState.playerSettings || {};
+      studioState.playerSettings.tocFinalized = true;
       closeModal();
       renderInspector();
       showToast('Table of Contents finalized');
@@ -1593,14 +1763,14 @@ function renderTimeline() {
     window.addEventListener('mouseup', onUp);
   };
 
-  updatePlayheadUI();
+  updatePlayheadUI(false);
 }
 
-function updatePlayheadUI() {
+function updatePlayheadUI(autoScroll = isPlaying) {
   const px = playheadSec * pxPerSec;
   document.getElementById('playhead').style.left = px + 'px';
   const scroller = document.getElementById('timeline-scroll');
-  if (scroller && (isPlaying || px < scroller.scrollLeft || px > scroller.scrollLeft + scroller.clientWidth - 40)) {
+  if (autoScroll && scroller && (isPlaying || px < scroller.scrollLeft || px > scroller.scrollLeft + scroller.clientWidth - 40)) {
     if (px > scroller.scrollLeft + scroller.clientWidth - 60 || px < scroller.scrollLeft + 20) {
       scroller.scrollLeft = Math.max(0, px - scroller.clientWidth * 0.3);
     }
@@ -1616,7 +1786,7 @@ function scrubTo(tSec) {
   syncPlayheadToSlideStep();
   renderMediaBin();
   renderMonitor();
-  updatePlayheadUI();
+  updatePlayheadUI(true);
 }
 
 // Resizable timeline dock (drag top edge, double-click to reset)

@@ -7,7 +7,7 @@ block_cipher = None
 extra_datas = []
 extra_binaries = []
 extra_hidden = []
-for pkg in ('webview', 'objc', 'WebKit', 'Foundation', 'AppKit'):
+for pkg in ('webview', 'objc', 'WebKit', 'Foundation', 'AppKit', 'certifi'):
     try:
         d, b, h = collect_all(pkg)
         extra_datas += d
