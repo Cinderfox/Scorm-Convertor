@@ -92,6 +92,46 @@ jobs:
           ln -s /Applications dist/dmg_stage/Applications
           hdiutil create -volname "SCORM Studio" -srcfolder dist/dmg_stage -ov -format UDZO "dist/SCORM_Studio_macOS.dmg"
 
+      - name: Smoke-test macOS updater on runner
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 - <<'PY'
+          import os, shutil, sys, time
+          test_app = "/tmp/TestApp/SCORM Studio.app"
+          shutil.rmtree("/tmp/TestApp", ignore_errors=True)
+          os.makedirs("/tmp/TestApp", exist_ok=True)
+          shutil.copytree("dist/SCORM Studio.app", test_app, symlinks=True)
+
+          import app as app_mod
+          sys.frozen = True
+          sys.executable = os.path.join(test_app, "Contents", "MacOS", "SCORM Studio")
+          app_mod._shutdown_for_update = lambda: print("SHUTDOWN_CALLED")
+
+          client = app_mod.app.test_client()
+          chk = client.get("/api/update/check").get_json()
+          print("CHECK:", chk)
+          assert chk.get("hasUpdate"), f"Expected hasUpdate=True, got {chk}"
+
+          res = client.post("/api/update/apply", json={
+              "downloadUrl": chk["downloadUrl"],
+              "assetSize": chk.get("assetSize", 0),
+          })
+          print("APPLY:", res.status_code, res.get_json())
+
+          for _ in range(120):
+              p = client.get("/api/update/progress").get_json()
+              print("PROGRESS:", p)
+              if p.get("state") in ("relaunching", "error"):
+                  break
+              time.sleep(0.5)
+
+          time.sleep(8)
+          if os.path.exists("/tmp/scorm_studio_update.log"):
+              print("--- /tmp/scorm_studio_update.log ---")
+              print(open("/tmp/scorm_studio_update.log").read())
+          assert p.get("state") == "relaunching", f"Updater failed: {p}"
+          PY
+
       - name: Upload macOS DMG to GitHub Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
