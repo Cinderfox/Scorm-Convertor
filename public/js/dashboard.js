@@ -627,7 +627,7 @@ async function loadProjectsHub() {
   const verText = document.getElementById('app-version-text');
   if (btn) btn.style.display = 'none';
 
-  function showForceUpdateModal(latestVer, downloadUrl, releaseUrl) {
+  function showForceUpdateModal(latestVer, downloadUrl, releaseUrl, assetSize) {
     let ov = document.getElementById('force-update-overlay');
     if (!ov) {
       ov = document.createElement('div');
@@ -673,7 +673,7 @@ async function loadProjectsHub() {
         const ar = await fetch('/api/update/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ downloadUrl }),
+          body: JSON.stringify({ downloadUrl, assetSize: assetSize || 0 }),
         });
         if (!ar.ok) throw new Error(await ar.text());
         const res = await ar.json().catch(() => ({}));
@@ -684,10 +684,12 @@ async function loadProjectsHub() {
           setTimeout(() => location.reload(), 2500);
           return;
         }
+        let pollFailures = 0;
         const poll = setInterval(async () => {
           try {
             const pr = await fetch('/api/update/progress');
             if (!pr.ok) return;
+            pollFailures = 0;
             const p = await pr.json();
             const pct = Number(p.pct || 0);
             if (barEl) barEl.style.width = `${pct}%`;
@@ -695,6 +697,9 @@ async function loadProjectsHub() {
               const dlMb = (p.downloaded / (1024 * 1024)).toFixed(1);
               const totMb = (p.total / (1024 * 1024)).toFixed(1);
               if (pctEl) pctEl.textContent = `${dlMb} / ${totMb} MB (${pct}%)`;
+            } else if (p.downloaded > 0 && pctEl) {
+              const dlMb = (p.downloaded / (1024 * 1024)).toFixed(1);
+              pctEl.textContent = `${dlMb} MB`;
             } else if (pctEl) {
               pctEl.textContent = `${pct}%`;
             }
@@ -708,7 +713,8 @@ async function loadProjectsHub() {
               if (actionsEl) actionsEl.style.display = 'flex';
             }
           } catch (_) {
-            clearInterval(poll);
+            pollFailures += 1;
+            if (pollFailures >= 15) clearInterval(poll);
           }
         }, 180);
       } catch (e) {
@@ -736,6 +742,6 @@ async function loadProjectsHub() {
       btn.style.display = 'none';
       label.textContent = `Updating · v${u.latest}`;
     }
-    showForceUpdateModal(u.latest, u.downloadUrl, u.releaseUrl);
+    showForceUpdateModal(u.latest, u.downloadUrl, u.releaseUrl, u.assetSize);
   } catch (_) { }
 })();

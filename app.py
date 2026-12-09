@@ -505,6 +505,7 @@ def api_update_check():
             "latest": latest or APP_VERSION,
             "hasUpdate": has_update,
             "downloadUrl": dl_url,
+            "assetSize": (pkg_asset.get("size") or 0) if pkg_asset else 0,
             "releaseUrl": data.get("html_url"),
         })
     except Exception as e:
@@ -519,15 +520,16 @@ def api_update_check():
 
 def _shutdown_for_update():
     """Close pywebview windows cleanly so PyInstaller _MEI temp dir can be removed."""
-    try:
-        import webview
-        for w in list(getattr(webview, "windows", []) or []):
-            try:
-                w.destroy()
-            except Exception:
-                pass
-    except Exception:
-        pass
+    if sys.platform != "darwin":
+        try:
+            import webview
+            for w in list(getattr(webview, "windows", []) or []):
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        except Exception:
+            pass
     time.sleep(0.15)
     os._exit(0)
 
@@ -563,57 +565,98 @@ def api_update_apply():
         if _UPDATE_PROGRESS.get("state") in ("downloading", "relaunching"):
             return jsonify({"status": "started", "mode": "dmg"})
 
-        _UPDATE_PROGRESS.update({"state": "downloading", "downloaded": 0, "total": 0, "pct": 0, "error": None})
+        expected_size = int(payload.get("assetSize") or 0)
+        _UPDATE_PROGRESS.update({"state": "downloading", "downloaded": 0, "total": expected_size, "pct": 0, "error": None})
 
         def _run_mac_update():
             try:
                 tmp_dir = tempfile.gettempdir()
                 new_dmg = os.path.join(tmp_dir, "SCORM_Studio_update.dmg")
-                req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
-                with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as resp, open(new_dmg, "wb") as out_f:
-                    total_len = int(resp.headers.get("Content-Length") or 0)
-                    _UPDATE_PROGRESS["total"] = total_len
-                    downloaded = 0
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        downloaded += len(chunk)
-                        _UPDATE_PROGRESS["downloaded"] = downloaded
-                        if total_len > 0:
-                            _UPDATE_PROGRESS["pct"] = min(99, int((downloaded * 100) / total_len))
+                if os.path.exists(new_dmg):
+                    try:
+                        os.remove(new_dmg)
+                    except OSError:
+                        pass
 
-                if total_len > 0 and downloaded < total_len:
-                    raise RuntimeError(f"Incomplete download ({downloaded}/{total_len} bytes)")
+                curl_bin = shutil.which("curl")
+                if curl_bin:
+                    proc = subprocess.Popen(
+                        [curl_bin, "-fL", "--connect-timeout", "20", "--max-time", "300", "-sS", "-o", new_dmg, dl_url],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    while proc.poll() is None:
+                        if os.path.exists(new_dmg):
+                            try:
+                                dl_now = os.path.getsize(new_dmg)
+                                _UPDATE_PROGRESS["downloaded"] = dl_now
+                                if expected_size > 0:
+                                    _UPDATE_PROGRESS["pct"] = min(99, int((dl_now * 100) / expected_size))
+                            except OSError:
+                                pass
+                        time.sleep(0.15)
+                    if proc.returncode != 0:
+                        err_msg = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+                        raise RuntimeError(err_msg or f"curl exited with code {proc.returncode}")
+                else:
+                    req = urllib.request.Request(dl_url, headers={"User-Agent": "SCORM-Studio-Updater"})
+                    with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as resp, open(new_dmg, "wb") as out_f:
+                        total_len = int(resp.headers.get("Content-Length") or expected_size or 0)
+                        _UPDATE_PROGRESS["total"] = total_len
+                        downloaded = 0
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            downloaded += len(chunk)
+                            _UPDATE_PROGRESS["downloaded"] = downloaded
+                            if total_len > 0:
+                                _UPDATE_PROGRESS["pct"] = min(99, int((downloaded * 100) / total_len))
+
+                if not os.path.exists(new_dmg) or os.path.getsize(new_dmg) < 1024 * 100:
+                    raise RuntimeError("Downloaded DMG is missing or incomplete.")
 
                 _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
                 exe_dir = os.path.dirname(os.path.abspath(sys.executable))
                 app_bundle = os.path.abspath(os.path.join(exe_dir, "..", ".."))
-                if not app_bundle.endswith(".app"):
+                if not app_bundle.endswith(".app") or "/AppTranslocation/" in app_bundle:
                     app_bundle = "/Applications/SCORM Studio.app"
                 mnt_dir = os.path.join(tmp_dir, "scorm_studio_dmg_mnt")
                 sh_path = os.path.join(tmp_dir, "scorm_studio_swap.sh")
+                old_pid = os.getpid()
                 with open(sh_path, "w", encoding="utf-8") as sf:
                     sf.write(
                         "#!/bin/bash\n"
-                        "sleep 1\n"
+                        'exec >> /tmp/scorm_studio_update.log 2>&1\n'
+                        f'OLD_PID={old_pid}\n'
                         f'MNT="{mnt_dir}"\n'
                         f'DMG="{new_dmg}"\n'
                         f'APP="{app_bundle}"\n'
+                        'for i in $(seq 1 50); do\n'
+                        '  kill -0 "$OLD_PID" 2>/dev/null || break\n'
+                        '  sleep 0.2\n'
+                        'done\n'
                         'mkdir -p "$MNT"\n'
                         'hdiutil detach "$MNT" -quiet 2>/dev/null || true\n'
+                        'SWAPPED=0\n'
                         'if hdiutil attach "$DMG" -nobrowse -quiet -mountpoint "$MNT"; then\n'
                         '  SRC="$MNT/SCORM Studio.app"\n'
                         '  if [ -d "$SRC" ]; then\n'
-                        '    rm -rf "$APP"\n'
-                        '    ditto "$SRC" "$APP"\n'
-                        '    xattr -cr "$APP" 2>/dev/null || true\n'
+                        '    if rm -rf "$APP" && ditto "$SRC" "$APP"; then\n'
+                        '      xattr -cr "$APP" 2>/dev/null || true\n'
+                        '      SWAPPED=1\n'
+                        '    fi\n'
                         '  fi\n'
                         '  hdiutil detach "$MNT" -quiet 2>/dev/null || true\n'
                         'fi\n'
-                        'rm -f "$DMG" "$0"\n'
-                        'open -n "$APP"\n'
+                        'if [ "$SWAPPED" -eq 1 ]; then\n'
+                        '  rm -f "$DMG" "$0"\n'
+                        '  open -n "$APP"\n'
+                        'else\n'
+                        '  rm -f "$0"\n'
+                        '  open "$DMG"\n'
+                        'fi\n'
                     )
                 os.chmod(sh_path, 0o755)
                 clean_env = {

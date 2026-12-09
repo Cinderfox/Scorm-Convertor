@@ -4,12 +4,19 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      test_version:
+        description: 'Version to stamp for test artifact build (e.g. 1.0.14). No GitHub Release is created.'
+        required: true
+        default: '1.0.14'
 
 permissions:
   contents: write
 
 jobs:
   build-windows:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,9 +63,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-macos-desktop.txt pyinstaller
 
-      - name: Stamp APP_VERSION from tag
+      - name: Stamp APP_VERSION
+        env:
+          TEST_VERSION: ${{ inputs.test_version }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${TEST_VERSION#v}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
           python3 -c "import pathlib, re; p = pathlib.Path('app.py'); p.write_text(re.sub(r'APP_VERSION\s*=\s*\"[^\"]+\"', f'APP_VERSION = \"${VER}\"', p.read_text()))"
 
       - name: Generate macOS .icns icon
@@ -80,7 +93,16 @@ jobs:
           hdiutil create -volname "SCORM Studio" -srcfolder dist/dmg_stage -ov -format UDZO "dist/SCORM_Studio_macOS.dmg"
 
       - name: Upload macOS DMG to GitHub Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: dist/SCORM_Studio_macOS.dmg
           generate_release_notes: true
+
+      - name: Upload macOS DMG as Test Artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCORM_Studio_macOS-test-${{ inputs.test_version }}
+          path: dist/SCORM_Studio_macOS.dmg
+          retention-days: 7
