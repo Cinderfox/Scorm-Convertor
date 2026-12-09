@@ -13,7 +13,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.14"
+APP_VERSION = "1.0.15"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -925,10 +925,24 @@ def api_studio_list_projects():
         if deduped and idx.get("active_id") not in {p.get("id") for p in deduped}:
             idx["active_id"] = deduped[0]["id"]
         _save_projects_index(idx)
+    total_bytes = 0
+    try:
+        out_abs = os.path.abspath(OUTPUT_DIR)
+        if os.path.isdir(out_abs):
+            for root, _, files in os.walk(out_abs):
+                for fn in files:
+                    try:
+                        total_bytes += os.path.getsize(os.path.join(root, fn))
+                    except OSError:
+                        pass
+    except Exception:
+        total_bytes = 0
+
     return jsonify({
         "activeId": idx.get("active_id") or active_presentation.get("project_id", "default"),
         "projects": deduped,
         "outputDir": os.path.abspath(OUTPUT_DIR),
+        "outputSizeBytes": total_bytes,
     })
 
 

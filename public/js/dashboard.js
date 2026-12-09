@@ -181,6 +181,7 @@ function _fmtDuration(sec) {
 
 let _hubProjects = [];
 let _hubActiveId = '';
+let _hubOutputSizeBytes = 0;
 let _hubTab = 'all';
 let _hubSort = 'recent';
 let _hubView = 'grid';
@@ -188,12 +189,11 @@ let _hubView = 'grid';
 function _updateKpis() {
   const kp = document.getElementById('kpi-projects');
   const ks = document.getElementById('kpi-slides');
-  const kd = document.getElementById('kpi-duration');
+  const kst = document.getElementById('kpi-storage');
   const totalSlides = _hubProjects.reduce((acc, p) => acc + (Number(p.slideCount) || 0), 0);
-  const totalDur = _hubProjects.reduce((acc, p) => acc + (Number(p.totalDurationSec) || (Number(p.slideCount) || 0) * 5), 0);
   if (kp) kp.textContent = String(_hubProjects.length);
   if (ks) ks.textContent = String(totalSlides);
-  if (kd) kd.textContent = _fmtDuration(totalDur);
+  if (kst) kst.textContent = formatBytes(_hubOutputSizeBytes);
 }
 
 async function _hydrateCardThumb(card, pid) {
@@ -438,7 +438,7 @@ function showHubLoadingSkeleton() {
   const empty = document.getElementById('projects-empty');
   if (empty) empty.style.display = 'none';
   if (otherSec) otherSec.style.display = '';
-  ['kpi-projects', 'kpi-slides', 'kpi-duration'].forEach(id => {
+  ['kpi-projects', 'kpi-slides', 'kpi-storage'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.classList.add('is-loading', 'sk-shimmer');
   });
@@ -477,7 +477,7 @@ function showHubLoadingSkeleton() {
 function clearHubLoadingSkeleton() {
   const hero = document.getElementById('dash-hero');
   if (hero) hero.classList.remove('is-loading');
-  ['kpi-projects', 'kpi-slides', 'kpi-duration'].forEach(id => {
+  ['kpi-projects', 'kpi-slides', 'kpi-storage'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.classList.remove('is-loading', 'sk-shimmer');
   });
@@ -491,6 +491,17 @@ async function loadProjectsHub() {
     const data = await r.json();
     _hubProjects = data.projects || [];
     _hubActiveId = data.activeId || '';
+    _hubOutputSizeBytes = Number(data.outputSizeBytes) || 0;
+    const storageCard = document.getElementById('kpi-storage-card');
+    if (storageCard) {
+      if (data.outputDir) storageCard.title = `${data.outputDir} (click to open)`;
+      if (!storageCard._wired) {
+        storageCard._wired = true;
+        storageCard.onclick = async () => {
+          await fetch('/api/studio/open-output', { method: 'POST' }).catch(() => {});
+        };
+      }
+    }
     const outBtn = document.getElementById('btn-output-dir');
     if (outBtn && data.outputDir) {
       outBtn.title = `${data.outputDir} (click to open)`;
