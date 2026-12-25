@@ -5,6 +5,36 @@ let currentSlide = 0;
 let currentStep = 0;
 let selectedAudioKey = null;
 let selectedAudioKeys = new Set();
+let interactiveMode = false;
+let interactivePreviewTest = false;
+let selectedWidgetId = null;
+const studioWidgetResponses = {};
+
+let _saveWidgetsTimer = null;
+function saveSlideWidgets(slideIdx, immediate = false) {
+  const s = studioState && studioState.slides && studioState.slides[slideIdx];
+  if (!s) return;
+  const doSave = async () => {
+    try {
+      const res = await fetch(`/api/studio/slide/${slideIdx}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ interactiveWidgets: s.interactiveWidgets || [] }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (Array.isArray(d.interactiveWidgets)) s.interactiveWidgets = d.interactiveWidgets;
+      }
+    } catch (_) {}
+  };
+  if (immediate) {
+    clearTimeout(_saveWidgetsTimer);
+    doSave();
+  } else {
+    clearTimeout(_saveWidgetsTimer);
+    _saveWidgetsTimer = setTimeout(doSave, 220);
+  }
+}
 
 function selectSingleAudio(k) {
   selectedAudioKey = k || null;

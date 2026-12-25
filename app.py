@@ -811,12 +811,23 @@ def handle_upload():
                 mimetype="text/plain",
             )
 
+        embedded_audio = {}
+        if isinstance(media, dict) and media.get("__audio__"):
+            embedded_audio = media.pop("__audio__", {}) or {}
+
         for s in slide_meta_list:
             s.setdefault("audioCues", [])
+            s.setdefault("mediaControlTriggers", {})
             adv = int(s.get("advanceAfterMs") or 0)
             sc = max(1, int(s.get("linearStepsCount") or s.get("stepsCount") or 1))
+            max_aud_dur = max(
+                (float(c.get("durationSec") or 0) + float(c.get("startSec") or 0) for c in (s.get("audioCues") or [])),
+                default=0.0,
+            )
             if adv > 0:
                 dur = round(adv / 1000.0, 2)
+            elif max_aud_dur > 0:
+                dur = round(max(5.0, max_aud_dur + 0.5), 2)
             elif sc > 1:
                 iv_sum = sum(int(x or 0) for x in (s.get("stepIntervals") or [])) / 1000.0
                 dur = round(max(5.0, iv_sum + 2.5, sc * 1.4), 1)
@@ -831,7 +842,7 @@ def handle_upload():
         active_presentation["name"] = pptx_name
         active_presentation["slide_meta_list"] = slide_meta_list
         active_presentation["media"] = media or {}
-        active_presentation["audio_data"] = {}
+        active_presentation["audio_data"] = embedded_audio
         active_presentation["html"] = None
 
         _cleanup_redundant_outputs()
@@ -905,9 +916,11 @@ def api_studio_state():
             "interactiveEffects": s.get("interactiveEffects", {}) if include_dom else {},
             "triggerMap": s.get("triggerMap", {}),
             "triggerLabels": s.get("triggerLabels", {}),
+            "mediaControlTriggers": s.get("mediaControlTriggers", {}),
             "requireAllClicks": s.get("requireAllClicks"),
             "isQuiz": bool(s.get("isQuiz", False)),
             "correctTriggers": s.get("correctTriggers", []),
+            "interactiveWidgets": s.get("interactiveWidgets", []),
             "tocTitle": s.get("tocTitle", ""),
             "tocHidden": bool(s.get("tocHidden", False)),
             "tocLevel": (1 if s.get("tocLevel") == "child" else (0 if s.get("tocLevel") in (None, "", "topic") else max(0, int(s.get("tocLevel") or 0)))),
@@ -1279,6 +1292,73 @@ def api_studio_import_project():
         return Response(f"Failed to import project: {e}", status=400)
 
 
+def _sanitize_interactive_widgets(raw_widgets):
+    """Sanitize and normalize interactive widget payloads for a slide."""
+    allowed_types = {"mcq", "multi_select", "dropdown", "fill_blank", "matching"}
+    allowed_themes = {"dark", "light", "accent"}
+    cleaned = []
+    for idx, w in enumerate(raw_widgets or []):
+        if not isinstance(w, dict):
+            continue
+        wtype = str(w.get("type") or "mcq").strip()
+        if wtype not in allowed_types:
+            wtype = "mcq"
+        wid = str(w.get("id") or f"iw_{idx + 1}").strip()[:64]
+        try:
+            x = max(0.0, min(95.0, float(w.get("x", 10))))
+            y = max(0.0, min(95.0, float(w.get("y", 15))))
+            width = max(18.0, min(100.0, float(w.get("width", 44))))
+            height = max(12.0, min(100.0, float(w.get("height", 42))))
+            points = max(0, min(1000, int(w.get("points", 10) or 0)))
+            attempts = max(0, min(20, int(w.get("attemptsAllowed", 0) or 0)))
+        except (TypeError, ValueError):
+            x, y, width, height, points, attempts = 10.0, 15.0, 44.0, 42.0, 10, 0
+        theme = str(w.get("theme") or "dark").strip()
+        if theme not in allowed_themes:
+            theme = "dark"
+        options = []
+        for o_idx, opt in enumerate(w.get("options") or []):
+            if not isinstance(opt, dict):
+                continue
+            options.append({
+                "id": str(opt.get("id") or f"opt_{o_idx + 1}").strip()[:40],
+                "text": str(opt.get("text") or "").strip()[:300],
+                "isCorrect": bool(opt.get("isCorrect", False)),
+            })
+        pairs = []
+        for p_idx, pr in enumerate(w.get("pairs") or []):
+            if not isinstance(pr, dict):
+                continue
+            pairs.append({
+                "id": str(pr.get("id") or f"pair_{p_idx + 1}").strip()[:40],
+                "prompt": str(pr.get("prompt") or "").strip()[:240],
+                "match": str(pr.get("match") or "").strip()[:240],
+            })
+        cleaned.append({
+            "id": wid,
+            "type": wtype,
+            "title": str(w.get("title") or "").strip()[:120],
+            "question": str(w.get("question") or "").strip()[:600],
+            "placeholder": str(w.get("placeholder") or "Select an option...").strip()[:120],
+            "acceptedAnswers": str(w.get("acceptedAnswers") or "").strip()[:400],
+            "caseSensitive": bool(w.get("caseSensitive", False)),
+            "options": options,
+            "pairs": pairs,
+            "x": round(x, 2),
+            "y": round(y, 2),
+            "width": round(width, 2),
+            "height": round(height, 2),
+            "theme": theme,
+            "required": bool(w.get("required", True)),
+            "shuffleOptions": bool(w.get("shuffleOptions", False)),
+            "points": points,
+            "attemptsAllowed": attempts,
+            "feedbackCorrect": str(w.get("feedbackCorrect") or "Correct! Well done.").strip()[:300],
+            "feedbackIncorrect": str(w.get("feedbackIncorrect") or "Not quite. Please try again.").strip()[:300],
+        })
+    return cleaned
+
+
 @app.route('/api/studio/slide/<int:slide_idx>', methods=['PATCH'])
 def api_studio_update_slide(slide_idx):
     _load_persisted_state()
@@ -1330,6 +1410,8 @@ def api_studio_update_slide(slide_idx):
         slides[slide_idx]["isQuiz"] = bool(payload["isQuiz"])
     if "correctTriggers" in payload and isinstance(payload["correctTriggers"], list):
         slides[slide_idx]["correctTriggers"] = [int(x) for x in payload["correctTriggers"] if str(x).isdigit()]
+    if "interactiveWidgets" in payload and isinstance(payload["interactiveWidgets"], list):
+        slides[slide_idx]["interactiveWidgets"] = _sanitize_interactive_widgets(payload["interactiveWidgets"])
     if "tocTitle" in payload:
         slides[slide_idx]["tocTitle"] = str(payload["tocTitle"] or "").strip()[:120]
     if "tocLevel" in payload:
@@ -1351,6 +1433,7 @@ def api_studio_update_slide(slide_idx):
         "requireAllClicks": slides[slide_idx].get("requireAllClicks"),
         "isQuiz": bool(slides[slide_idx].get("isQuiz", False)),
         "correctTriggers": slides[slide_idx].get("correctTriggers", []),
+        "interactiveWidgets": slides[slide_idx].get("interactiveWidgets", []),
         "tocTitle": slides[slide_idx].get("tocTitle", ""),
         "tocLevel": slides[slide_idx].get("tocLevel", 0),
     })

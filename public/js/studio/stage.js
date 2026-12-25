@@ -919,13 +919,21 @@ function getStudioRequiredTriggerSteps(slideIdx) {
 
 function getStudioSlideInteractionStatus(slideIdx) {
   const req = getStudioRequiredTriggerSteps(slideIdx);
-  if (!req.length) return { required: 0, done: 0, complete: true };
-  if (studioCompletedInteractiveSlides.has(slideIdx)) return { required: req.length, done: req.length, complete: true };
+  const slide = studioState.slides[slideIdx];
+  const reqWidgets = (slide && Array.isArray(slide.interactiveWidgets))
+    ? slide.interactiveWidgets.filter(w => w.required !== false)
+    : [];
+  const totalReq = req.length + reqWidgets.length;
+  if (!totalReq) return { required: 0, done: 0, complete: true };
+  if (studioCompletedInteractiveSlides.has(slideIdx)) return { required: totalReq, done: totalReq, complete: true };
   const rev = (slideIdx === currentSlide) ? studioRevealed : (studioRevealedHistory[slideIdx] || []);
-  const done = req.filter(s => rev.includes(s)).length;
-  const complete = done >= req.length;
-  if (complete) studioCompletedInteractiveSlides.add(slideIdx);
-  return { required: req.length, done, complete };
+  const doneTrig = req.filter(s => rev.includes(s)).length;
+  const respMap = (typeof studioWidgetResponses === 'object' && studioWidgetResponses[slideIdx]) || {};
+  const doneWidgets = reqWidgets.filter(w => respMap[w.id] && respMap[w.id].submitted).length;
+  const done = doneTrig + doneWidgets;
+  const complete = done >= totalReq;
+  if (complete && !reqWidgets.length) studioCompletedInteractiveSlides.add(slideIdx);
+  return { required: totalReq, done, complete };
 }
 
 function isStudioSlideInteractionComplete(slideIdx) {
@@ -957,6 +965,60 @@ function triggerStudioInteractive(slide, stIdx, replay = true) {
   updateStudioNextButtonGate();
   applyStudioStepAnimations(slide, false, true, idxNum);
   playStudioTriggerAudio(slide, idxNum);
+}
+
+function handleStudioMediaControlTrigger(ctrlEl, slide, actions) {
+  let anyPaused = false;
+  (actions || []).forEach(act => {
+    const aKey = act.audioKey;
+    const action = act.action || 'togglePause';
+    let a = previewAudioMap[aKey];
+    if (!a) {
+      if (action === 'pause' || action === 'stop') {
+        anyPaused = true;
+        return;
+      }
+      const cue = (slide && Array.isArray(slide.audioCues))
+        ? slide.audioCues.find(c => c.audioKey === aKey)
+        : null;
+      a = new Audio(`/api/studio/audio/${encodeURIComponent(aKey)}`);
+      a.volume = cue && cue.volume !== undefined ? Math.min(1, Math.max(0, Number(cue.volume))) : 1;
+      previewAudioMap[aKey] = a;
+      a.addEventListener('ended', () => {
+        if (previewAudioMap[aKey] === a) delete previewAudioMap[aKey];
+      });
+      if (Number(act.startSec) > 0) {
+        a.addEventListener('loadedmetadata', () => {
+          try { a.currentTime = Number(act.startSec); } catch (_) {}
+        }, { once: true });
+      }
+      a.play().catch(() => {});
+      return;
+    }
+    if (action === 'togglePause') {
+      if (!a.paused && !a.ended) {
+        a.pause();
+        anyPaused = true;
+      } else {
+        if (a.ended) { try { a.currentTime = 0; } catch (_) {} }
+        a.play().catch(() => {});
+      }
+    } else if (action === 'pause') {
+      a.pause();
+      anyPaused = true;
+    } else if (action === 'stop') {
+      a.pause();
+      try { a.currentTime = 0; } catch (_) {}
+      anyPaused = true;
+    } else if (action === 'play' || action === 'playFrom') {
+      if (action === 'playFrom') { try { a.currentTime = Number(act.startSec) || 0; } catch (_) {} }
+      a.play().catch(() => {});
+    }
+  });
+  if (ctrlEl) {
+    ctrlEl.classList.toggle('is-media-paused', anyPaused);
+    ctrlEl.setAttribute('aria-pressed', anyPaused ? 'true' : 'false');
+  }
 }
 
 function renderMonitor() {
@@ -1016,8 +1078,23 @@ function renderMonitor() {
         });
       }
     });
+    Object.entries(slide.mediaControlTriggers || {}).forEach(([tid, actions]) => {
+      const ctrlEl = stage.querySelector(`.ppt-slide-layer [data-shape-id="${tid}"]`);
+      if (ctrlEl && Array.isArray(actions) && actions.length) {
+        ctrlEl.classList.add('ppt-media-ctrl');
+        ctrlEl.setAttribute('role', 'button');
+        ctrlEl.setAttribute('tabindex', '0');
+        ctrlEl.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handleStudioMediaControlTrigger(ctrlEl, slide, actions);
+        });
+      }
+    });
     scaleMonitorStage();
     applyStudioStepAnimations(slide, false, false);
+    if (typeof renderStudioInteractiveLayer === 'function') {
+      renderStudioInteractiveLayer(stage, slide);
+    }
     void stage.offsetHeight;
     stage.style.visibility = 'visible';
     if (hadPrev) {
@@ -1031,5 +1108,6 @@ function renderMonitor() {
   document.getElementById('timecode-label').textContent =
     `${fmtTime(playheadSec)} / ${fmtTime(getTotalDuration())} · Slide ${currentSlide + 1}`;
   updateStudioNextButtonGate();
+  if (typeof syncInteractiveModeUI === 'function') syncInteractiveModeUI();
   stage.style.cursor = 'default';
 }

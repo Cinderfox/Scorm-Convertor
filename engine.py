@@ -1421,6 +1421,275 @@ def extract_b2b_slide_videos(pptx_file_path):
 
     return slide_videos
 
+
+_AUDIO_EXT_MIME = {
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.ogg': 'audio/ogg',
+    '.oga': 'audio/ogg',
+}
+
+
+def extract_b2b_slide_audio(pptx_file_path):
+    """
+    Extracts embedded per-slide audio tracks (narration, voice-over, sound effects)
+    and interactive media-control triggers (e.g. Sound on/off buttons with togglePause,
+    play, playFrom, pause, stop) directly from each slide's XML and relationships.
+
+    Returns:
+      (slide_audio_map, audio_data_uris)
+      where slide_audio_map[slide_idx] = {
+          'audioCues': [...],
+          'mediaControlTriggers': { trigger_shape_id: [ {targetShapeId, audioKey, action, startSec} ] },
+      }
+      and audio_data_uris[audio_key] = 'data:audio/mpeg;base64,...'
+    """
+    ns = {
+        'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
+        'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
+        'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+        'p14': 'http://schemas.microsoft.com/office/powerpoint/2010/main',
+    }
+    slide_audio_map = {}
+    audio_data_uris = {}
+
+    def _local(tag):
+        return tag.split('}', 1)[-1] if '}' in tag else tag
+
+    def _parse_cmd_action(cmd_str):
+        c = (cmd_str or '').strip()
+        cl = c.lower()
+        if cl == 'togglepause':
+            return 'togglePause', 0.0
+        if cl.startswith('playfrom(') and c.endswith(')'):
+            inner = c[9:-1].strip()
+            try:
+                return 'playFrom', max(0.0, float(inner))
+            except ValueError:
+                return 'play', 0.0
+        if cl == 'play':
+            return 'play', 0.0
+        if cl == 'pause':
+            return 'pause', 0.0
+        if cl == 'stop':
+            return 'stop', 0.0
+        return None, 0.0
+
+    def _scan_main_media_cmds(node, inherited_delay=0, out=None):
+        if out is None:
+            out = []
+        for child in node:
+            ctag = _local(child.tag)
+            if ctag == 'cTn':
+                delay = inherited_delay
+                st = child.find('p:stCondLst/p:cond', ns)
+                if st is not None and st.attrib.get('delay') not in (None, 'indefinite'):
+                    delay = inherited_delay + _to_ms(st.attrib.get('delay'))
+                cl = child.find('p:childTnLst', ns)
+                if cl is not None:
+                    _scan_main_media_cmds(cl, delay, out)
+            elif ctag == 'cmd':
+                action, start_sec = _parse_cmd_action(child.attrib.get('cmd', ''))
+                if action:
+                    sp_tgt = child.find('.//p:spTgt', ns)
+                    cTn = child.find('.//p:cTn', ns)
+                    dur_ms = _to_ms(cTn.attrib.get('dur')) if (cTn is not None and cTn.attrib.get('dur') not in (None, 'indefinite')) else 0
+                    if sp_tgt is not None and sp_tgt.attrib.get('spid'):
+                        out.append({
+                            'spid': str(sp_tgt.attrib['spid']),
+                            'action': action,
+                            'startSec': start_sec,
+                            'delayMs': inherited_delay,
+                            'durationMs': dur_ms,
+                        })
+            elif ctag in ('par', 'seq', 'childTnLst', 'excl'):
+                _scan_main_media_cmds(child, inherited_delay, out)
+        return out
+
+    with zipfile.ZipFile(pptx_file_path, 'r') as z:
+        z_names = set(z.namelist())
+        pres_tree = ET.fromstring(z.read("ppt/presentation.xml"))
+        pres_rels = ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+        rel_map = {r.attrib.get('Id'): r.attrib.get('Target') for r in pres_rels}
+
+        slide_targets = []
+        for sld in pres_tree.findall('.//p:sldId', ns):
+            rid = sld.attrib.get(f"{{{ns['r']}}}id")
+            if rid and rid in rel_map:
+                slide_targets.append(rel_map[rid])
+
+        for s_idx, tgt in enumerate(slide_targets):
+            slide_path = f"ppt/{tgt}" if not tgt.startswith("ppt/") else tgt
+            rels_path = f"ppt/slides/_rels/{os.path.basename(tgt)}.rels"
+            if slide_path not in z_names:
+                slide_audio_map[s_idx] = {'audioCues': [], 'mediaControlTriggers': {}}
+                continue
+
+            slide_rels = {}
+            if rels_path in z_names:
+                for r in ET.fromstring(z.read(rels_path)):
+                    slide_rels[r.attrib.get('Id')] = {
+                        'target': r.attrib.get('Target', ''),
+                        'type': r.attrib.get('Type', ''),
+                    }
+
+            # Map audio relationship IDs -> (audio_key, zip_media_path, mime, ext)
+            audio_rels = {}
+            for r_id, r_info in slide_rels.items():
+                t = r_info['target']
+                ext = os.path.splitext(t)[1].lower()
+                if ext in _AUDIO_EXT_MIME or '/audio' in (r_info['type'] or '').lower():
+                    fname = os.path.basename(t)
+                    media_path = f"ppt/media/{fname}"
+                    if media_path in z_names:
+                        akey = os.path.splitext(fname)[0]
+                        mime = _AUDIO_EXT_MIME.get(ext, 'audio/mpeg')
+                        audio_rels[r_id] = (akey, media_path, mime, fname)
+
+            if not audio_rels:
+                slide_audio_map[s_idx] = {'audioCues': [], 'mediaControlTriggers': {}}
+                continue
+
+            tree = ET.fromstring(z.read(slide_path))
+
+            # Map shape IDs -> embedded audio info
+            sp_audio = {}
+            for sp in tree.findall('.//p:pic', ns) + tree.findall('.//p:sp', ns):
+                cNvPr = sp.find('.//p:cNvPr', ns)
+                if cNvPr is None or not cNvPr.attrib.get('id'):
+                    continue
+                sid = str(cNvPr.attrib['id'])
+                sname = (cNvPr.attrib.get('name') or '').strip()
+                matched_rid = None
+                for af in sp.findall('.//a:audioFile', ns):
+                    rid = af.attrib.get(f"{{{ns['r']}}}link") or af.attrib.get(f"{{{ns['r']}}}embed")
+                    if rid in audio_rels:
+                        matched_rid = rid
+                        break
+                if not matched_rid:
+                    for mf in sp.findall('.//p14:media', ns):
+                        rid = mf.attrib.get(f"{{{ns['r']}}}embed") or mf.attrib.get(f"{{{ns['r']}}}link")
+                        if rid in audio_rels:
+                            matched_rid = rid
+                            break
+                if matched_rid:
+                    akey, media_path, mime, fname = audio_rels[matched_rid]
+                    if akey not in audio_data_uris:
+                        b64 = base64.b64encode(z.read(media_path)).decode('utf-8')
+                        audio_data_uris[akey] = f"data:{mime};base64,{b64}"
+                    sp_audio[sid] = {
+                        'shapeId': sid,
+                        'audioKey': akey,
+                        'label': sname or fname,
+                        'volume': 1.0,
+                        'isNarration': False,
+                        'showWhenStopped': False,
+                        'autoplay': False,
+                        'delayMs': 0,
+                        'durationMs': 0,
+                        'startSec': 0.0,
+                    }
+
+            if not sp_audio:
+                slide_audio_map[s_idx] = {'audioCues': [], 'mediaControlTriggers': {}}
+                continue
+
+            # Parse <p:audio> metadata (volume, isNarration, showWhenStopped)
+            timing = tree.find('.//p:timing', ns)
+            media_ctrl_triggers = {}
+            if timing is not None:
+                for au in timing.findall('.//p:audio', ns):
+                    is_narr = au.attrib.get('isNarration') in ('1', 'true')
+                    c_media = au.find('p:cMediaNode', ns)
+                    if c_media is None:
+                        continue
+                    sp_tgt = c_media.find('.//p:spTgt', ns)
+                    if sp_tgt is None or str(sp_tgt.attrib.get('spid')) not in sp_audio:
+                        continue
+                    info = sp_audio[str(sp_tgt.attrib['spid'])]
+                    info['isNarration'] = is_narr
+                    if c_media.attrib.get('vol') is not None:
+                        try:
+                            info['volume'] = round(max(0.0, min(1.0, int(c_media.attrib['vol']) / 100000.0)), 3)
+                        except ValueError:
+                            pass
+                    if c_media.attrib.get('showWhenStopped') is not None:
+                        info['showWhenStopped'] = c_media.attrib.get('showWhenStopped') in ('1', 'true')
+
+                # Parse mainSeq autoplay commands
+                for seq in timing.findall('.//p:seq', ns):
+                    cTn = seq.find('p:cTn', ns)
+                    if cTn is None:
+                        continue
+                    nt = cTn.attrib.get('nodeType', '')
+                    if nt == 'mainSeq':
+                        for cmd in _scan_main_media_cmds(cTn):
+                            if cmd['spid'] in sp_audio and cmd['action'] in ('play', 'playFrom'):
+                                info = sp_audio[cmd['spid']]
+                                info['autoplay'] = True
+                                info['delayMs'] = cmd['delayMs']
+                                info['startSec'] = cmd['startSec']
+                                if cmd['durationMs'] > 100:
+                                    info['durationMs'] = cmd['durationMs']
+                    elif nt == 'interactiveSeq':
+                        trig_sp = None
+                        for cond in cTn.findall('p:stCondLst/p:cond', ns):
+                            sp_el = cond.find('.//p:spTgt', ns)
+                            if sp_el is not None and sp_el.attrib.get('spid'):
+                                trig_sp = str(sp_el.attrib['spid'])
+                                break
+                        if not trig_sp:
+                            continue
+                        actions = []
+                        for cmd in _scan_main_media_cmds(cTn):
+                            if cmd['spid'] in sp_audio:
+                                actions.append({
+                                    'targetShapeId': cmd['spid'],
+                                    'audioKey': sp_audio[cmd['spid']]['audioKey'],
+                                    'action': cmd['action'],
+                                    'startSec': cmd['startSec'],
+                                })
+                        if actions:
+                            media_ctrl_triggers.setdefault(trig_sp, []).extend(actions)
+
+            audio_cues = []
+            for info in sp_audio.values():
+                if not info['autoplay'] and not any(
+                    a['targetShapeId'] == info['shapeId']
+                    for acts in media_ctrl_triggers.values()
+                    for a in acts
+                ):
+                    continue
+                cue = {
+                    'audioKey': info['audioKey'],
+                    'label': info['label'],
+                    'step': 0,
+                    'delayMs': info['delayMs'],
+                    'volume': info['volume'],
+                    'autoplay': info['autoplay'],
+                    'isNarration': info['isNarration'],
+                    'embedded': True,
+                    'shapeId': info['shapeId'],
+                    'triggerStep': None,
+                    'acrossSlides': False,
+                    'loop': False,
+                    'trimStartSec': info['startSec'],
+                }
+                if info['durationMs'] > 100:
+                    cue['durationSec'] = round(info['durationMs'] / 1000.0, 2)
+                if info['delayMs'] > 0:
+                    cue['startSec'] = round(info['delayMs'] / 1000.0, 2)
+                audio_cues.append(cue)
+
+            slide_audio_map[s_idx] = {
+                'audioCues': audio_cues,
+                'mediaControlTriggers': media_ctrl_triggers,
+            }
+
+    return slide_audio_map, audio_data_uris
+
 # Modern, zero-alert, cross-origin-safe SCORM 2004 / 1.2 API Adapter
 MODERN_API_WRAPPER_JS = '''/*******************************************************************************
 ** Robust, Modern SCORM 2004 / 1.2 API Adapter (Zero Alerts, Cross-Origin Safe)
@@ -1574,12 +1843,16 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     if video_data_obj is None:
         video_data_obj = {}
     if audio_data_obj is None:
-        audio_data_obj = {}
+        audio_data_obj = dict(video_data_obj.get("__audio__", {}) or {}) if isinstance(video_data_obj, dict) else {}
+    elif isinstance(video_data_obj, dict) and video_data_obj.get("__audio__"):
+        merged_audio = dict(video_data_obj.get("__audio__") or {})
+        merged_audio.update(audio_data_obj)
+        audio_data_obj = merged_audio
     if image_data_obj is None:
         image_data_obj = video_data_obj.get("__images__", {}) if isinstance(video_data_obj, dict) else {}
     if player_settings is None:
         player_settings = {"playbackMode": "autoplay", "navMode": "strict", "resumeMode": "always", "showMute": True, "showMenu": True, "playerTheme": "light"}
-    clean_videos = {k: v for k, v in video_data_obj.items() if k != "__images__"}
+    clean_videos = {k: v for k, v in video_data_obj.items() if k not in ("__images__", "__audio__")}
 
     def js_safe_json(data):
         s = json.dumps(data, ensure_ascii=False)
@@ -1708,8 +1981,179 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       transform-origin: top left;
       z-index: 2;
     }
+    .scorm-iw-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 45;
+      pointer-events: none;
+    }
+    .iw-card {
+      position: absolute;
+      pointer-events: auto;
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .iw-theme-dark {
+      background: rgba(22, 17, 14, 0.94);
+      border: 1px solid rgba(218, 176, 128, 0.25);
+      color: #f7efe6;
+    }
+    .iw-theme-light {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.10);
+      color: #0f172a;
+    }
+    .iw-theme-accent {
+      background: rgba(32, 24, 20, 0.96);
+      border: 1px solid rgba(224, 172, 115, 0.45);
+      color: #f7efe6;
+    }
+    .iw-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      opacity: 0.65;
+      margin-bottom: 3px;
+    }
+    .iw-question {
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.35;
+      margin-bottom: 11px;
+    }
+    .iw-inputs {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .iw-opt {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(218, 176, 128, 0.2);
+      background: rgba(255, 255, 255, 0.04);
+      font-size: 14px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .iw-theme-light .iw-opt {
+      border-color: rgba(24, 24, 27, 0.14);
+      background: rgba(24, 24, 27, 0.03);
+    }
+    .iw-opt.is-checked {
+      border-color: #e0ac73;
+      background: rgba(224, 172, 115, 0.15);
+    }
+    .iw-opt.is-correct-opt {
+      border-color: #14b8a6;
+      background: rgba(20, 184, 166, 0.16);
+    }
+    .iw-opt.is-wrong-opt {
+      border-color: #ef4444;
+      background: rgba(239, 68, 68, 0.15);
+    }
+    .iw-select, .iw-text-input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(218, 176, 128, 0.28);
+      background: rgba(12, 9, 7, 0.45);
+      color: inherit;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    .iw-theme-light .iw-select,
+    .iw-theme-light .iw-text-input {
+      border-color: rgba(24, 24, 27, 0.2);
+      background: #ffffff;
+    }
+    .iw-theme-dark .iw-select option,
+    .iw-theme-accent .iw-select option {
+      background: #16110e;
+      color: #f7efe6;
+    }
+    .iw-match-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      align-items: center;
+    }
+    .iw-match-prompt {
+      font-size: 13.5px;
+      font-weight: 500;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: rgba(218, 176, 128, 0.08);
+    }
+    .iw-theme-light .iw-match-prompt {
+      background: rgba(24, 24, 27, 0.05);
+    }
+    .iw-footer {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .iw-submit-btn {
+      padding: 7px 15px;
+      border-radius: 6px;
+      border: 1px solid rgba(244, 212, 171, 0.4);
+      background: linear-gradient(135deg, #ecc28f 0%, #c88d52 100%);
+      color: #1a1109;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .iw-submit-btn:hover {
+      background: linear-gradient(135deg, #f3cfa1 0%, #d49a5f 100%);
+    }
+    .iw-feedback {
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+    }
+    .iw-feedback.is-ok {
+      background: rgba(20, 184, 166, 0.16);
+      color: #5eead4;
+      border: 1px solid rgba(20, 184, 166, 0.35);
+    }
+    .iw-theme-light .iw-feedback.is-ok {
+      color: #0f766e;
+    }
+    .iw-feedback.is-err {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+    .iw-theme-light .iw-feedback.is-err {
+      color: #b91c1c;
+    }
     .ppt-shape.no-anim {
       transition: none !important;
+    }
+    .ppt-media-ctrl {
+      cursor: pointer !important;
+      transition: opacity 0.16s ease, filter 0.16s ease, transform 0.12s ease;
+    }
+    .ppt-media-ctrl:hover {
+      filter: brightness(1.08);
+    }
+    .ppt-media-ctrl:active {
+      transform: scale(0.94);
+    }
+    .ppt-media-ctrl.is-media-paused {
+      opacity: 0.42 !important;
+      filter: grayscale(0.75);
     }
     .ppt-hidden {
       opacity: 0 !important;
@@ -2513,6 +2957,90 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       document.addEventListener('keydown', resume, { once: true, capture: true });
     }
 
+    function _playEmbeddedCue(slideIdx, cue, startSec = 0) {
+      const src = audioData[cue.audioKey];
+      if (!src) return null;
+      const a = new Audio(src);
+      a.loop = false;
+      a.muted = isPlayerMuted;
+      a.playbackRate = playbackSpeed;
+      const baseVol = Math.min(1, Math.max(0, cue.volume !== undefined ? Number(cue.volume) : 1));
+      a.volume = Math.min(1, Math.max(0, baseVol * playerVolume));
+      if (startSec > 0) {
+        a.addEventListener('loadedmetadata', () => { try { a.currentTime = startSec; } catch (_) {} }, { once: true });
+      }
+      const entry = {
+        audio: a,
+        baseVolume: baseVol,
+        audioKey: cue.audioKey,
+        acrossSlides: false,
+        startSlide: slideIdx,
+        endSlide: null,
+        cueEndGlobalSec: Infinity,
+        pausedByUser: false,
+        stopTimer: null,
+      };
+      a.addEventListener('ended', () => {
+        const idx = activeAudioPlayers.indexOf(entry);
+        if (idx >= 0) activeAudioPlayers.splice(idx, 1);
+      });
+      activeAudioPlayers.push(entry);
+      const pr = a.play();
+      if (pr && pr.catch) pr.catch(() => { _unlockBlockedAudio(); });
+      return entry;
+    }
+
+    function handleMediaControlTrigger(ctrlEl, actions, slideIdx) {
+      const meta = slideMeta[slideIdx];
+      let anyPaused = false;
+      (actions || []).forEach(act => {
+        const aKey = act.audioKey;
+        const action = act.action || 'togglePause';
+        let entry = activeAudioPlayers.find(e => e && e.audioKey === aKey);
+        if (!entry) {
+          // If it hasn't started yet (e.g. blocked autoplay or after ended), locate cue
+          const cue = (meta && Array.isArray(meta.audioCues)) ? meta.audioCues.find(c => c.audioKey === aKey) : null;
+          if (!cue) return;
+          if (action === 'pause' || action === 'stop') {
+            anyPaused = true;
+            return;
+          }
+          entry = _playEmbeddedCue(slideIdx, cue, Number(act.startSec) || 0);
+          return;
+        }
+        const a = entry.audio;
+        if (action === 'togglePause') {
+          if (!a.paused && !a.ended) {
+            entry.pausedByUser = true;
+            try { a.pause(); } catch (_) {}
+            anyPaused = true;
+          } else {
+            entry.pausedByUser = false;
+            if (a.ended) { try { a.currentTime = 0; } catch (_) {} }
+            const pr = a.play();
+            if (pr && pr.catch) pr.catch(() => {});
+          }
+        } else if (action === 'pause') {
+          entry.pausedByUser = true;
+          try { a.pause(); } catch (_) {}
+          anyPaused = true;
+        } else if (action === 'stop') {
+          entry.pausedByUser = true;
+          try { a.pause(); a.currentTime = 0; } catch (_) {}
+          anyPaused = true;
+        } else if (action === 'play' || action === 'playFrom') {
+          entry.pausedByUser = false;
+          if (action === 'playFrom') { try { a.currentTime = Number(act.startSec) || 0; } catch (_) {} }
+          const pr = a.play();
+          if (pr && pr.catch) pr.catch(() => {});
+        }
+      });
+      if (ctrlEl) {
+        ctrlEl.classList.toggle('is-media-paused', anyPaused);
+        ctrlEl.setAttribute('aria-pressed', anyPaused ? 'true' : 'false');
+      }
+    }
+
     function playStepAudio(slideIdx, stepIdx) {
       const meta = slideMeta[slideIdx];
       if (!meta || !Array.isArray(meta.audioCues) || !meta.audioCues.length) return;
@@ -2805,23 +3333,38 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       return Array.from(new Set(Object.values(meta.triggerMap)));
     }
 
+    var widgetResponses = {};
+
+    function _getRequiredWidgets(slideIdx) {
+      const meta = slideMeta[slideIdx];
+      if (!meta || !Array.isArray(meta.interactiveWidgets)) return [];
+      return meta.interactiveWidgets.filter(w => w.required !== false);
+    }
+
     function isSlideGateRequired(slideIdx) {
       const meta = slideMeta[slideIdx];
-      if (!meta || !getRequiredTriggerSteps(slideIdx).length) return false;
-      return meta.requireAllClicks !== false;
+      if (!meta) return false;
+      const hasReqTrig = getRequiredTriggerSteps(slideIdx).length > 0 && meta.requireAllClicks !== false;
+      const hasReqWidgets = _getRequiredWidgets(slideIdx).length > 0;
+      return hasReqTrig || hasReqWidgets;
     }
 
     function getSlideInteractionStatus(slideIdx) {
       const req = getRequiredTriggerSteps(slideIdx);
-      if (!req.length) return { required: 0, done: 0, complete: true, gated: false };
-      if (completedInteractiveSlides.has(slideIdx)) {
-        return { required: req.length, done: req.length, complete: true, gated: isSlideGateRequired(slideIdx) };
-      }
+      const reqWidgets = _getRequiredWidgets(slideIdx);
+      const totalReq = req.length + reqWidgets.length;
+      if (!totalReq) return { required: 0, done: 0, complete: true, gated: false };
       const rev = (slideIdx === currentSlide) ? revealed : (slideRevealedHistory[slideIdx] || []);
-      const done = req.filter(s => rev.indexOf(s) !== -1).length;
-      const complete = done >= req.length;
-      if (complete) completedInteractiveSlides.add(slideIdx);
-      return { required: req.length, done, complete, gated: isSlideGateRequired(slideIdx) };
+      const meta = slideMeta[slideIdx];
+      const trigNeeded = (meta && meta.requireAllClicks !== false) ? req.length : 0;
+      const doneTrig = trigNeeded ? req.filter(s => rev.indexOf(s) !== -1).length : 0;
+      const sResp = widgetResponses[slideIdx] || {};
+      const doneWidgets = reqWidgets.filter(w => sResp[w.id] && sResp[w.id].submitted).length;
+      const done = doneTrig + doneWidgets;
+      const effectiveReq = trigNeeded + reqWidgets.length;
+      const complete = done >= effectiveReq;
+      if (complete && !reqWidgets.length) completedInteractiveSlides.add(slideIdx);
+      return { required: effectiveReq, done, complete, gated: isSlideGateRequired(slideIdx) };
     }
 
     function isSlideInteractionComplete(slideIdx) {
@@ -2831,7 +3374,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function hasAnyInteractiveTriggers(slideIdx) {
-      return getRequiredTriggerSteps(slideIdx).length > 0;
+      const meta = slideMeta[slideIdx];
+      const hasWidgets = !!(meta && Array.isArray(meta.interactiveWidgets) && meta.interactiveWidgets.length);
+      return getRequiredTriggerSteps(slideIdx).length > 0 || hasWidgets;
     }
 
     function _syncAudioVolumeUI() {
@@ -2989,12 +3534,18 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         btn.onclick = () => {
           if (!unlocked) {
             showPlayerToast('View previous slides first');
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           }
           const navMode = (playerSettings && playerSettings.navMode) || 'strict';
           if (navMode === 'strict' && idx > currentSlide && !isSlideInteractionComplete(currentSlide)) {
             showPlayerToast('Complete the interactive items on this slide first');
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           }
           stopAutoPlay();
           goToSlide(idx, false);
@@ -3078,6 +3629,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       const tick = () => {
         if (token !== slideProgressToken) {
           slideProgressRaf = null;
+          if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
           return;
         }
         const elapsedMs = (performance.now() - slideProgressStartMs) * (typeof playbackSpeed === 'number' ? playbackSpeed : 1);
@@ -3689,7 +4243,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             const anim = el.animate([{ '--ppt-p': isOut ? '10%' : '0%' }, { '--ppt-p': isOut ? '0%' : '10%' }], timing);
             anim.finished.then(() => { el.style.webkitMaskImage = el.style.maskImage = ''; }, () => {});
             ran = true;
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           } else if (flt.startsWith('wheel(') || flt.startsWith('wedge')) {
             const spMatch = flt.match(/wheel\\((\\d+)\\)/);
             const spokes = spMatch ? Math.max(1, Math.min(8, Number(spMatch[1]))) : 1;
@@ -3698,21 +4255,30 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             const anim = el.animate([{ '--ppt-p': isOut ? `${step}%` : '0%' }, { '--ppt-p': isOut ? '0%' : `${step}%` }], { ...timing, easing: 'linear' });
             anim.finished.then(() => { el.style.webkitMaskImage = el.style.maskImage = ''; }, () => {});
             ran = true;
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           } else if (flt.startsWith('strips(')) {
             const ang = flt.includes('upleft') ? '315deg' : flt.includes('upright') ? '45deg' : flt.includes('downright') ? '135deg' : '225deg';
             el.style.webkitMaskImage = el.style.maskImage = `linear-gradient(${ang}, #000 var(--ppt-p), transparent calc(var(--ppt-p) + 4%))`;
             const anim = el.animate([{ '--ppt-p': isOut ? '100%' : '-4%' }, { '--ppt-p': isOut ? '-4%' : '100%' }], timing);
             anim.finished.then(() => { el.style.webkitMaskImage = el.style.maskImage = ''; }, () => {});
             ran = true;
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           } else if (flt.startsWith('checkerboard(')) {
             el.style.webkitMaskImage = el.style.maskImage = 'linear-gradient(90deg, #000 var(--ppt-p), transparent var(--ppt-p))';
             el.style.webkitMaskSize = el.style.maskSize = '48px 48px';
             const anim = el.animate([{ '--ppt-p': isOut ? '100%' : '0%' }, { '--ppt-p': isOut ? '0%' : '100%' }], timing);
             anim.finished.then(() => { el.style.webkitMaskImage = el.style.maskImage = ''; el.style.webkitMaskSize = el.style.maskSize = ''; }, () => {});
             ran = true;
-            return;
+            if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
           } else if (flt.startsWith('diamond(')) {
             const pt = 'polygon(50% 50%, 50% 50%, 50% 50%, 50% 50%)';
             const full = 'polygon(50% -50%, 150% 50%, 50% 150%, -50% 50%)';
@@ -3845,6 +4411,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             else if (kind === 'exit') { pVisMap[sid][pi] = false; if (isCur) pStepAnims[sid][pi] = spec; }
             else if (kind === 'emph' && isCur) { pStepAnims[sid][pi] = spec; }
           }
+          if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
           return;
         }
         if (kind === 'entr') {
@@ -3906,7 +4475,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
                 if (tk.getAnimations) tk.getAnimations().forEach(a => a.cancel());
                 runSmilOps(tk, animSpec.ops, animSpec.dur, sw, sh, ti * (animSpec.iter.stepMs || 50));
               });
-              return;
+              if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
+          return;
             }
           }
           if (animSpec && (!runSmilOps(targetEl, animSpec.ops, animSpec.dur, sw, sh)) && animSpec.kf) {
@@ -4414,6 +4986,233 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
     }
 
+    function _gradeExportWidget(w, val) {
+      if (!w) return false;
+      if (w.type === 'mcq' || w.type === 'dropdown') {
+        const correctIds = (w.options || []).filter(o => o.isCorrect).map(o => o.id);
+        return !!val && correctIds.indexOf(val) !== -1;
+      }
+      if (w.type === 'multi_select') {
+        const sel = Array.isArray(val) ? val : [];
+        const correctIds = (w.options || []).filter(o => o.isCorrect).map(o => o.id);
+        if (!correctIds.length) return false;
+        return sel.length === correctIds.length && correctIds.every(id => sel.indexOf(id) !== -1);
+      }
+      if (w.type === 'fill_blank') {
+        const raw = String(val || '').trim();
+        if (!raw) return false;
+        const accepted = String(w.acceptedAnswers || '').split(',').map(s => s.trim()).filter(Boolean);
+        if (!accepted.length) return false;
+        return accepted.some(ans => w.caseSensitive ? raw === ans : raw.toLowerCase() === ans.toLowerCase());
+      }
+      if (w.type === 'matching') {
+        const map = (val && typeof val === 'object') ? val : {};
+        const pairs = w.pairs || [];
+        if (!pairs.length) return false;
+        return pairs.every(p => String(map[p.id] || '') === String(p.match || ''));
+      }
+      return false;
+    }
+
+    function getExportQuizScore() {
+      let totalPts = 0;
+      let earnedPts = 0;
+      slideMeta.forEach((m, idx) => {
+        const widgets = Array.isArray(m && m.interactiveWidgets) ? m.interactiveWidgets : [];
+        const sResp = widgetResponses[idx] || {};
+        widgets.forEach(w => {
+          const pts = Number(w.points || 0);
+          if (pts > 0) {
+            totalPts += pts;
+            if (sResp[w.id] && sResp[w.id].submitted && sResp[w.id].correct) {
+              earnedPts += pts;
+            }
+          }
+        });
+      });
+      if (totalPts <= 0) return null;
+      const ratio = Math.min(1, Math.max(0, earnedPts / totalPts));
+      return { earned: earnedPts, total: totalPts, ratio, pct: Math.round(ratio * 100) };
+    }
+
+    function renderExportInteractiveLayer(stage, meta) {
+      if (!stage) return;
+      const old = stage.querySelector('#scorm-interactive-layer');
+      if (old) old.remove();
+      const widgets = (meta && Array.isArray(meta.interactiveWidgets)) ? meta.interactiveWidgets : [];
+      if (!widgets.length) return;
+
+      const layer = document.createElement('div');
+      layer.id = 'scorm-interactive-layer';
+      layer.className = 'scorm-iw-layer';
+      const sResp = widgetResponses[currentSlide] || (widgetResponses[currentSlide] = {});
+
+      widgets.forEach(w => {
+        const card = document.createElement('div');
+        card.className = `iw-card iw-theme-${w.theme || 'light'}`;
+        card.style.left = `${w.x}%`;
+        card.style.top = `${w.y}%`;
+        card.style.width = `${w.width}%`;
+        card.addEventListener('click', (ev) => ev.stopPropagation());
+
+        const resp = sResp[w.id] || { value: null, submitted: false, correct: false, attempts: 0 };
+
+        if (w.title) {
+          const tEl = document.createElement('div');
+          tEl.className = 'iw-title';
+          tEl.textContent = w.title;
+          card.appendChild(tEl);
+        }
+        if (w.question) {
+          const qEl = document.createElement('div');
+          qEl.className = 'iw-question';
+          qEl.textContent = w.question;
+          card.appendChild(qEl);
+        }
+
+        const inputWrap = document.createElement('div');
+        inputWrap.className = 'iw-inputs';
+
+        if (w.type === 'mcq' || w.type === 'multi_select') {
+          const isMulti = w.type === 'multi_select';
+          const curArr = Array.isArray(resp.value) ? resp.value : [];
+          (w.options || []).forEach(opt => {
+            const lbl = document.createElement('label');
+            lbl.className = 'iw-opt';
+            const checked = isMulti ? curArr.indexOf(opt.id) !== -1 : resp.value === opt.id;
+            if (checked) lbl.classList.add('is-checked');
+            if (resp.submitted) {
+              if (opt.isCorrect) lbl.classList.add('is-correct-opt');
+              else if (checked) lbl.classList.add('is-wrong-opt');
+            }
+            const inp = document.createElement('input');
+            inp.type = isMulti ? 'checkbox' : 'radio';
+            inp.name = `scorm_iw_${currentSlide}_${w.id}`;
+            inp.value = opt.id;
+            inp.checked = checked;
+            inp.onchange = () => {
+              if (isMulti) {
+                const prev = Array.isArray(resp.value) ? resp.value.slice() : [];
+                resp.value = inp.checked ? [...prev, opt.id] : prev.filter(id => id !== opt.id);
+              } else {
+                resp.value = opt.id;
+              }
+              resp.submitted = false;
+              sResp[w.id] = resp;
+              renderExportInteractiveLayer(stage, meta);
+            };
+            const sp = document.createElement('span');
+            sp.textContent = opt.text;
+            lbl.appendChild(inp);
+            lbl.appendChild(sp);
+            inputWrap.appendChild(lbl);
+          });
+        } else if (w.type === 'dropdown') {
+          const sel = document.createElement('select');
+          sel.className = 'iw-select';
+          const ph = document.createElement('option');
+          ph.value = '';
+          ph.textContent = w.placeholder || 'Select an option...';
+          sel.appendChild(ph);
+          (w.options || []).forEach(opt => {
+            const o = document.createElement('option');
+            o.value = opt.id;
+            o.textContent = opt.text;
+            if (resp.value === opt.id) o.selected = true;
+            sel.appendChild(o);
+          });
+          sel.onchange = () => {
+            resp.value = sel.value;
+            resp.submitted = false;
+            sResp[w.id] = resp;
+          };
+          inputWrap.appendChild(sel);
+        } else if (w.type === 'fill_blank') {
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'iw-text-input';
+          inp.placeholder = w.placeholder || 'Type your answer...';
+          inp.value = typeof resp.value === 'string' ? resp.value : '';
+          inp.oninput = () => {
+            resp.value = inp.value;
+            resp.submitted = false;
+            sResp[w.id] = resp;
+          };
+          inputWrap.appendChild(inp);
+        } else if (w.type === 'matching') {
+          const pairs = w.pairs || [];
+          const matchChoices = pairs.map(p => p.match).filter(Boolean);
+          const curMap = (resp.value && typeof resp.value === 'object') ? resp.value : {};
+          pairs.forEach(pr => {
+            const row = document.createElement('div');
+            row.className = 'iw-match-row';
+            const left = document.createElement('span');
+            left.className = 'iw-match-prompt';
+            left.textContent = pr.prompt;
+            const sel = document.createElement('select');
+            sel.className = 'iw-select iw-match-select';
+            const ph = document.createElement('option');
+            ph.value = '';
+            ph.textContent = 'Match...';
+            sel.appendChild(ph);
+            matchChoices.forEach(mc => {
+              const o = document.createElement('option');
+              o.value = mc;
+              o.textContent = mc;
+              if (curMap[pr.id] === mc) o.selected = true;
+              sel.appendChild(o);
+            });
+            sel.onchange = () => {
+              const nextMap = Object.assign({}, (resp.value && typeof resp.value === 'object') ? resp.value : {});
+              nextMap[pr.id] = sel.value;
+              resp.value = nextMap;
+              resp.submitted = false;
+              sResp[w.id] = resp;
+            };
+            row.appendChild(left);
+            row.appendChild(sel);
+            inputWrap.appendChild(row);
+          });
+        }
+        card.appendChild(inputWrap);
+
+        const footer = document.createElement('div');
+        footer.className = 'iw-footer';
+        const submitBtn = document.createElement('button');
+        submitBtn.type = 'button';
+        submitBtn.className = 'iw-submit-btn';
+        submitBtn.textContent = resp.submitted && !resp.correct ? 'Retry' : 'Submit';
+        submitBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (resp.submitted && !resp.correct) {
+            resp.submitted = false;
+            sResp[w.id] = resp;
+            renderExportInteractiveLayer(stage, meta);
+            return;
+          }
+          resp.attempts = (resp.attempts || 0) + 1;
+          resp.correct = _gradeExportWidget(w, resp.value);
+          resp.submitted = true;
+          sResp[w.id] = resp;
+          renderExportInteractiveLayer(stage, meta);
+          if (typeof updateNextButtonGate === 'function') updateNextButtonGate();
+          if (typeof reportScormProgress === 'function') reportScormProgress(currentSlide, totalSlides);
+        };
+        footer.appendChild(submitBtn);
+
+        if (resp.submitted) {
+          const fb = document.createElement('div');
+          fb.className = `iw-feedback ${resp.correct ? 'is-ok' : 'is-err'}`;
+          fb.textContent = resp.correct ? (w.feedbackCorrect || 'Correct!') : (w.feedbackIncorrect || 'Try again.');
+          footer.appendChild(fb);
+        }
+        card.appendChild(footer);
+        layer.appendChild(card);
+      });
+
+      stage.appendChild(layer);
+    }
+
     function renderCurrentStep(smoothTransition = true) {
       const meta = slideMeta[currentSlide];
       const stage = document.getElementById('slide-dom-stage');
@@ -4457,8 +5256,29 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
               });
             }
           });
+          // Wire embedded PPTX media control buttons (e.g. Sound on/off togglePause)
+          Object.entries(meta.mediaControlTriggers || {}).forEach(([tid, actions]) => {
+            const ctrlEl = stage.querySelector(`[data-shape-id="${tid}"]`);
+            if (ctrlEl && Array.isArray(actions) && actions.length) {
+              ctrlEl.classList.add('ppt-media-ctrl');
+              ctrlEl.setAttribute('role', 'button');
+              ctrlEl.setAttribute('tabindex', '0');
+              ctrlEl.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                handleMediaControlTrigger(ctrlEl, actions, currentSlide);
+              });
+              ctrlEl.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  handleMediaControlTrigger(ctrlEl, actions, currentSlide);
+                }
+              });
+            }
+          });
           scaleDomStage();
           applyNativeDomAnimations(meta, false);
+          renderExportInteractiveLayer(stage, meta);
           void stage.offsetHeight;
           stage.style.visibility = 'visible';
           if (hadPrev) {
@@ -4693,6 +5513,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       } else {
         if (!isSlideInteractionComplete(currentSlide)) {
           updateNextButtonGate();
+          if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
           return;
         }
         goToSlide(currentSlide + 1, false);
@@ -4871,9 +5694,10 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
         image_data_obj = video_data_obj.get("__images__", {}) if isinstance(video_data_obj, dict) else {}
 
     scorm_slides = copy.deepcopy(slide_meta_list)
-    scorm_videos = {k: v for k, v in video_data_obj.items() if k != "__images__"}
+    scorm_videos = {k: v for k, v in video_data_obj.items() if k not in ("__images__", "__audio__")}
     scorm_images = dict(image_data_obj)
-    scorm_audios = dict(audio_data_obj)
+    scorm_audios = dict(video_data_obj.get("__audio__", {}) or {}) if isinstance(video_data_obj, dict) else {}
+    scorm_audios.update(audio_data_obj)
     file_entries = []
 
     def js_safe_json(data):
@@ -4938,10 +5762,20 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
                     print(f"[SCORM] Warning decoding image {i_key}: {e}", flush=True)
                     scorm_images[i_key] = ""
 
-        # 2c. Extract studio audio into 'media/'
+        # 2c. Extract studio & embedded PPTX audio into 'media/'
         for a_key, b64_aud in list(scorm_audios.items()):
             if b64_aud:
-                rel_a_path = f"media/{a_key}.mp3"
+                a_ext = "mp3"
+                hdr_low = b64_aud[:40].lower()
+                if "audio/wav" in hdr_low or "audio/x-wav" in hdr_low:
+                    a_ext = "wav"
+                elif "audio/mp4" in hdr_low or "audio/m4a" in hdr_low or "audio/x-m4a" in hdr_low:
+                    a_ext = "m4a"
+                elif "audio/ogg" in hdr_low:
+                    a_ext = "ogg"
+                elif "audio/aac" in hdr_low:
+                    a_ext = "aac"
+                rel_a_path = f"media/{a_key}.{a_ext}"
                 raw_b64 = b64_aud
                 if "," in raw_b64 and "base64" in raw_b64:
                     raw_b64 = raw_b64.split(",", 1)[1]
@@ -5026,6 +5860,9 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
               }
             });
           }
+          if (parsed && parsed.w && typeof parsed.w === "object" && typeof widgetResponses === "object") {
+            widgetResponses = parsed.w;
+          }
           return;
         }
         raw.split(";").forEach(function(part) {
@@ -5063,7 +5900,13 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
             rParts.push(k + ":" + revObj[k].join("."));
           }
         });
-        var payload = rParts.length ? (vPart + ";r=" + rParts.join("|")) : vPart;
+        var hasW = (typeof widgetResponses === "object" && Object.keys(widgetResponses).length > 0);
+        var payload = hasW
+          ? JSON.stringify({ v: Array.from(scormVisitedSlides), r: revObj, w: widgetResponses })
+          : (rParts.length ? (vPart + ";r=" + rParts.join("|")) : vPart);
+        if (payload.length > 3950) {
+          payload = rParts.length ? (vPart + ";r=" + rParts.join("|")) : vPart;
+        }
         if (payload.length > 3950) payload = vPart;
         doLMSSetValue("cmi.suspend_data", payload);
       } catch(e) {}
@@ -5127,7 +5970,9 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
       try {
         scormVisitedSlides.add(Number(slideIndex));
         var progressRatio = Math.min(1, Math.max(0, scormVisitedSlides.size / Math.max(1, totalSlides)));
-        var pct = Math.min(100, Math.max(0, Math.round(progressRatio * 100)));
+        var quizScore = (typeof getExportQuizScore === "function") ? getExportQuizScore() : null;
+        var scoreRatio = quizScore ? quizScore.ratio : progressRatio;
+        var pct = quizScore ? quizScore.pct : Math.min(100, Math.max(0, Math.round(progressRatio * 100)));
         var shouldReportScore = !!(typeof playerSettings === "object" && playerSettings && playerSettings.reportScore);
         var doneCourse = _isCourseCompleteForSlide(slideIndex, totalSlides);
         if (is2004()) {
@@ -5137,12 +5982,12 @@ def build_b2b_scorm_zip_package(pptx_name, html_content, output_zip_path, slide_
             doLMSSetValue("cmi.score.raw", pct.toString());
             doLMSSetValue("cmi.score.min", "0");
             doLMSSetValue("cmi.score.max", "100");
-            doLMSSetValue("cmi.score.scaled", progressRatio.toFixed(4));
+            doLMSSetValue("cmi.score.scaled", scoreRatio.toFixed(4));
           }
           if (doneCourse) {
             scormCompleted = true;
             doLMSSetValue("cmi.completion_status", "completed");
-            if (shouldReportScore) doLMSSetValue("cmi.success_status", "passed");
+            if (shouldReportScore) doLMSSetValue("cmi.success_status", (!quizScore || pct >= 70) ? "passed" : "failed");
             doLMSSetValue("cmi.exit", "normal");
           }
         } else {
@@ -5349,6 +6194,13 @@ def convert_b2b_pptx(pptx_file_path, output_dir=None, status_callback=None):
     log("Scanning presentation structure and detecting slide video elements...")
     slide_videos = extract_b2b_slide_videos(pptx_file_path)
 
+    log("Extracting embedded slide audio & play/pause triggers...")
+    slide_audio_map, embedded_audio_data = extract_b2b_slide_audio(pptx_file_path)
+    # Remove raw audio keys from video dict so SCORM video export stays clean
+    for _ak in list(embedded_audio_data.keys()):
+        if isinstance(media, dict) and _ak in media:
+            del media[_ak]
+
     log("Rendering slides to native HTML/CSS/SVG DOM...")
     from native_renderer import render_pptx_to_native_dom
     from pptx import Presentation as _PptxPres
@@ -5436,6 +6288,8 @@ def convert_b2b_pptx(pptx_file_path, output_dir=None, status_callback=None):
             "interactiveEffects": s_anim.get('interactive_effects', {}),
             "triggerMap": _trig_map,
             "triggerLabels": _trig_labels,
+            "mediaControlTriggers": slide_audio_map.get(idx, {}).get('mediaControlTriggers', {}),
+            "audioCues": slide_audio_map.get(idx, {}).get('audioCues', []),
             "transition": s_anim.get('transition', {'type': 'none', 'dur': 600}),
             "hasVideo": v_info.get('hasVideo', False),
             "stepsCount": tot_steps,
@@ -5461,9 +6315,17 @@ def convert_b2b_pptx(pptx_file_path, output_dir=None, status_callback=None):
 
     if isinstance(media, dict):
         media["__images__"] = image_data_obj
+        if embedded_audio_data:
+            media["__audio__"] = embedded_audio_data
 
     log("Generating standalone interactive HTML presentation...")
-    html_content = generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=media, image_data_obj=image_data_obj)
+    html_content = generate_b2b_html(
+        pptx_name,
+        slide_meta_list,
+        video_data_obj=media,
+        audio_data_obj=embedded_audio_data,
+        image_data_obj=image_data_obj,
+    )
 
     output_html_path = os.path.join(output_dir, f"{pptx_name}.html")
     with open(output_html_path, "w", encoding="utf-8") as f:
