@@ -728,13 +728,7 @@ function renderInspector() {
       return _wrapCard(`${escapeHtml(clip.label || clip.audioKey)}`, clipHtml);
     }
     if (activeInspectorTab === 'interactions') {
-      const iwHtml = (typeof buildInteractiveWidgetsInspectorHtml === 'function')
-        ? _wrapCard('Interactive Widgets (MCQ, Dropdown, Quiz)', buildInteractiveWidgetsInspectorHtml(slide))
-        : '';
-      const trigCard = triggersHtml
-        ? _wrapCard(`On-Click Items (${trigEntries.length})`, triggersHtml)
-        : '';
-      return iwHtml + (trigCard || '<div class="prop-group"><div class="prop-sub">No PowerPoint on-click triggers detected on this slide.</div></div>');
+      return triggersHtml ? _wrapCard(`On-Click Items (${trigEntries.length})`, triggersHtml) : '<div class="prop-group"><div class="prop-sub">No interactive click triggers detected on this slide.</div></div>';
     }
     if (activeInspectorTab === 'scorm') {
       return _wrapCard('SCORM Player Settings', playerSettingsHtml) + _renderScormDebugCard();
@@ -1139,13 +1133,6 @@ function renderInspector() {
       }
     };
   });
-
-  if (typeof bindInteractiveWidgetsInspector === 'function' && activeInspectorTab === 'interactions') {
-    bindInteractiveWidgetsInspector(body, slide);
-  }
-  if (typeof syncInteractiveModeUI === 'function') {
-    syncInteractiveModeUI();
-  }
 }
 
 function renderTimeline() {

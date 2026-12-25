@@ -919,21 +919,13 @@ function getStudioRequiredTriggerSteps(slideIdx) {
 
 function getStudioSlideInteractionStatus(slideIdx) {
   const req = getStudioRequiredTriggerSteps(slideIdx);
-  const slide = studioState.slides[slideIdx];
-  const reqWidgets = (slide && Array.isArray(slide.interactiveWidgets))
-    ? slide.interactiveWidgets.filter(w => w.required !== false)
-    : [];
-  const totalReq = req.length + reqWidgets.length;
-  if (!totalReq) return { required: 0, done: 0, complete: true };
-  if (studioCompletedInteractiveSlides.has(slideIdx)) return { required: totalReq, done: totalReq, complete: true };
+  if (!req.length) return { required: 0, done: 0, complete: true };
+  if (studioCompletedInteractiveSlides.has(slideIdx)) return { required: req.length, done: req.length, complete: true };
   const rev = (slideIdx === currentSlide) ? studioRevealed : (studioRevealedHistory[slideIdx] || []);
-  const doneTrig = req.filter(s => rev.includes(s)).length;
-  const respMap = (typeof studioWidgetResponses === 'object' && studioWidgetResponses[slideIdx]) || {};
-  const doneWidgets = reqWidgets.filter(w => respMap[w.id] && respMap[w.id].submitted).length;
-  const done = doneTrig + doneWidgets;
-  const complete = done >= totalReq;
-  if (complete && !reqWidgets.length) studioCompletedInteractiveSlides.add(slideIdx);
-  return { required: totalReq, done, complete };
+  const done = req.filter(s => rev.includes(s)).length;
+  const complete = done >= req.length;
+  if (complete) studioCompletedInteractiveSlides.add(slideIdx);
+  return { required: req.length, done, complete };
 }
 
 function isStudioSlideInteractionComplete(slideIdx) {
@@ -1092,9 +1084,6 @@ function renderMonitor() {
     });
     scaleMonitorStage();
     applyStudioStepAnimations(slide, false, false);
-    if (typeof renderStudioInteractiveLayer === 'function') {
-      renderStudioInteractiveLayer(stage, slide);
-    }
     void stage.offsetHeight;
     stage.style.visibility = 'visible';
     if (hadPrev) {
@@ -1108,6 +1097,5 @@ function renderMonitor() {
   document.getElementById('timecode-label').textContent =
     `${fmtTime(playheadSec)} / ${fmtTime(getTotalDuration())} · Slide ${currentSlide + 1}`;
   updateStudioNextButtonGate();
-  if (typeof syncInteractiveModeUI === 'function') syncInteractiveModeUI();
   stage.style.cursor = 'default';
 }
