@@ -718,110 +718,118 @@ function colorHex(r, g, b, a) {{
   return $.NSColor.colorWithSRGBRedGreenBlueAlpha(r / 255.0, g / 255.0, b / 255.0, a);
 }}
 
-var app = $.NSApplication.sharedApplication;
-app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+try {{
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
 
-var W = 420, H = 156;
-var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
-  $.NSMakeRect(0, 0, W, H),
-  $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskFullSizeContentView,
-  $.NSBackingStoreBuffered,
-  false
-);
-win.titlebarAppearsTransparent = true;
-win.titleVisibility = $.NSWindowTitleHidden;
-win.movableByWindowBackground = true;
-win.backgroundColor = colorHex(22, 17, 14, 1.0);
-win.level = $.NSFloatingWindowLevel;
-win.hasShadow = true;
-win.center;
+  var W = 420, H = 156;
+  var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, W, H),
+    $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskFullSizeContentView,
+    $.NSBackingStoreBuffered,
+    false
+  );
+  win.titlebarAppearsTransparent = true;
+  win.titleVisibility = $.NSWindowTitleHidden;
+  win.movableByWindowBackground = true;
+  win.backgroundColor = colorHex(22, 17, 14, 1.0);
+  win.level = $.NSFloatingWindowLevel;
+  win.hasShadow = true;
+  win.center;
 
-var content = win.contentView;
-content.wantsLayer = true;
-content.layer.cornerRadius = 12;
-content.layer.borderWidth = 1;
-content.layer.borderColor = colorHex(224, 172, 115, 0.28).CGColor;
+  var content = win.contentView;
+  try {{
+    content.wantsLayer = true;
+    content.layer.cornerRadius = 12;
+    content.layer.borderWidth = 1;
+    content.layer.borderColor = colorHex(224, 172, 115, 0.28).CGColor;
+  }} catch (_e) {{}}
 
-var titleLbl = $.NSTextField.labelWithString("SCORM Studio");
-titleLbl.frame = $.NSMakeRect(28, H - 52, W - 56, 26);
-titleLbl.font = $.NSFont.boldSystemFontOfSize(17);
-titleLbl.textColor = colorHex(247, 239, 230, 1.0);
-content.addSubview(titleLbl);
+  var titleLbl = $.NSTextField.labelWithString("SCORM Studio");
+  titleLbl.frame = $.NSMakeRect(28, H - 52, W - 56, 26);
+  titleLbl.font = $.NSFont.boldSystemFontOfSize(17);
+  titleLbl.textColor = colorHex(247, 239, 230, 1.0);
+  content.addSubview(titleLbl);
 
-var subLbl = $.NSTextField.labelWithString("Updating to the latest version");
-subLbl.frame = $.NSMakeRect(28, H - 72, W - 56, 18);
-subLbl.font = $.NSFont.systemFontOfSize(12);
-subLbl.textColor = colorHex(146, 126, 108, 1.0);
-content.addSubview(subLbl);
+  var subLbl = $.NSTextField.labelWithString("Updating to the latest version");
+  subLbl.frame = $.NSMakeRect(28, H - 72, W - 56, 18);
+  subLbl.font = $.NSFont.systemFontOfSize(12);
+  subLbl.textColor = colorHex(146, 126, 108, 1.0);
+  content.addSubview(subLbl);
 
-var bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(28, 52, W - 56, 12));
-bar.indeterminate = false;
-bar.minValue = 0;
-bar.maxValue = 100;
-bar.doubleValue = 10;
-bar.style = $.NSProgressIndicatorStyleBar;
-content.addSubview(bar);
+  var bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(28, 52, W - 56, 12));
+  bar.indeterminate = false;
+  bar.minValue = 0;
+  bar.maxValue = 100;
+  bar.doubleValue = 10;
+  bar.style = $.NSProgressIndicatorStyleBar;
+  content.addSubview(bar);
 
-var statusLbl = $.NSTextField.labelWithString("Waiting for SCORM Studio to close...");
-statusLbl.frame = $.NSMakeRect(28, 22, W - 56, 18);
-statusLbl.font = $.NSFont.systemFontOfSize(12);
-statusLbl.textColor = colorHex(203, 184, 166, 1.0);
-content.addSubview(statusLbl);
+  var statusLbl = $.NSTextField.labelWithString("Waiting for SCORM Studio to close...");
+  statusLbl.frame = $.NSMakeRect(28, 22, W - 56, 18);
+  statusLbl.font = $.NSFont.systemFontOfSize(12);
+  statusLbl.textColor = colorHex(203, 184, 166, 1.0);
+  content.addSubview(statusLbl);
 
-function setProgress(pct, msg) {{
-  bar.doubleValue = pct;
-  statusLbl.stringValue = msg;
-  win.displayIfNeeded;
-  pumpUI();
-}}
-
-win.makeKeyAndOrderFront(null);
-app.activateIgnoringOtherApps(true);
-pumpUI();
-
-runShell('echo "==== SCORM Studio macOS Update $(date) ===="');
-setProgress(15, "Waiting for SCORM Studio to close...");
-for (var i = 0; i < 50; i++) {{
-  if (runShell('kill -0 ' + OLD_PID + ' 2>/dev/null') !== 0) break;
-  $.NSThread.sleepForTimeInterval(0.2);
-  pumpUI();
-}}
-
-setProgress(35, "Mounting update image...");
-runShell('mkdir -p "' + MNT + '" && hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
-var swapped = false;
-if (runShell('hdiutil attach "' + DMG + '" -nobrowse -quiet -mountpoint "' + MNT + '"') === 0) {{
-  setProgress(65, "Installing new version...");
-  var src = MNT + "/SCORM Studio.app";
-  if (runShell('[ -d "' + src + '" ] && rm -rf "' + APP + '" && ditto "' + src + '" "' + APP + '"') === 0) {{
-    runShell('xattr -cr "' + APP + '" 2>/dev/null || true');
-    swapped = true;
+  function setProgress(pct, msg) {{
+    bar.doubleValue = pct;
+    statusLbl.stringValue = msg;
+    win.displayIfNeeded;
+    pumpUI();
   }}
-  runShell('hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
-}}
 
-if (swapped) {{
-  setProgress(95, "Relaunching SCORM Studio...");
-  runShell('rm -f "' + DMG + '" "' + SELF_SH + '" "' + SELF_JS + '"');
-  runShell('open -n "' + APP + '"');
-  setProgress(100, "Updated! Launching now...");
-  $.NSThread.sleepForTimeInterval(1.2);
-}} else {{
-  win.orderOut(null);
-  var alert = $.NSAlert.alloc.init;
-  alert.alertStyle = $.NSAlertStyleWarning;
-  alert.messageText = "SCORM Studio Update Could Not Complete";
-  alert.informativeText = "The update image has been downloaded. You can open it to drag SCORM Studio into Applications manually, or check the update log.";
-  alert.addButtonWithTitle("Open DMG");
-  alert.addButtonWithTitle("Open Log");
-  alert.addButtonWithTitle("Close");
-  var resp = alert.runModal;
-  if (resp === $.NSAlertFirstButtonReturn) {{
-    runShell('open "' + DMG + '"');
-  }} else if (resp === $.NSAlertSecondButtonReturn) {{
-    runShell('open "' + LOG + '"');
+  win.makeKeyAndOrderFront(null);
+  app.activateIgnoringOtherApps(true);
+  pumpUI();
+
+  runShell('echo "==== SCORM Studio macOS Update $(date) ===="');
+  setProgress(15, "Waiting for SCORM Studio to close...");
+  for (var i = 0; i < 50; i++) {{
+    if (runShell('kill -0 ' + OLD_PID + ' 2>/dev/null') !== 0) break;
+    $.NSThread.sleepForTimeInterval(0.2);
+    pumpUI();
   }}
-  runShell('rm -f "' + SELF_SH + '" "' + SELF_JS + '"');
+
+  setProgress(35, "Mounting update image...");
+  runShell('mkdir -p "' + MNT + '" && hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
+  var swapped = false;
+  if (runShell('hdiutil attach "' + DMG + '" -nobrowse -quiet -mountpoint "' + MNT + '"') === 0) {{
+    setProgress(65, "Installing new version...");
+    var src = MNT + "/SCORM Studio.app";
+    if (runShell('[ -d "' + src + '" ] && rm -rf "' + APP + '" && ditto "' + src + '" "' + APP + '"') === 0) {{
+      runShell('xattr -cr "' + APP + '" 2>/dev/null || true');
+      swapped = true;
+    }}
+    runShell('hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
+  }}
+
+  if (swapped) {{
+    setProgress(95, "Relaunching SCORM Studio...");
+    runShell('rm -f "' + DMG + '" "' + SELF_SH + '" "' + SELF_JS + '"');
+    runShell('open -n "' + APP + '"');
+    setProgress(100, "Updated! Launching now...");
+    $.NSThread.sleepForTimeInterval(1.2);
+  }} else {{
+    win.orderOut(null);
+    var alert = $.NSAlert.alloc.init;
+    alert.alertStyle = $.NSAlertStyleWarning;
+    alert.messageText = "SCORM Studio Update Could Not Complete";
+    alert.informativeText = "The update image has been downloaded. You can open it to drag SCORM Studio into Applications manually, or check the update log.";
+    alert.addButtonWithTitle("Open DMG");
+    alert.addButtonWithTitle("Open Log");
+    alert.addButtonWithTitle("Close");
+    var resp = alert.runModal;
+    if (resp === $.NSAlertFirstButtonReturn) {{
+      runShell('open "' + DMG + '"');
+    }} else if (resp === $.NSAlertSecondButtonReturn) {{
+      runShell('open "' + LOG + '"');
+    }}
+    runShell('rm -f "' + SELF_SH + '" "' + SELF_JS + '"');
+  }}
+}} catch (err) {{
+  runShell('echo ' + JSON.stringify("JXA updater fallback: " + String(err)));
+  runShell('/bin/bash "' + SELF_SH + '" &');
+  runShell('rm -f "' + SELF_JS + '"');
 }}
 '''
                 with open(jxa_path, "w", encoding="utf-8") as jf:
