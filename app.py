@@ -655,11 +655,13 @@ def api_update_apply():
                     app_bundle = "/Applications/SCORM Studio.app"
                 mnt_dir = os.path.join(tmp_dir, "scorm_studio_dmg_mnt")
                 sh_path = os.path.join(tmp_dir, "scorm_studio_swap.sh")
+                jxa_path = os.path.join(tmp_dir, "scorm_studio_updater.js")
+                log_path = "/tmp/scorm_studio_update.log"
                 old_pid = os.getpid()
                 with open(sh_path, "w", encoding="utf-8") as sf:
                     sf.write(
                         "#!/bin/bash\n"
-                        'exec >> /tmp/scorm_studio_update.log 2>&1\n'
+                        f'exec >> "{log_path}" 2>&1\n'
                         f'OLD_PID={old_pid}\n'
                         f'MNT="{mnt_dir}"\n'
                         f'DMG="{new_dmg}"\n'
@@ -690,12 +692,149 @@ def api_update_apply():
                         'fi\n'
                     )
                 os.chmod(sh_path, 0o755)
+                # Build a native macOS floating progress window via built-in osascript (JXA + AppKit)
+                jxa_code = f'''ObjC.import("Cocoa");
+ObjC.import("Foundation");
+var OLD_PID = {old_pid};
+var DMG = {json.dumps(new_dmg)};
+var MNT = {json.dumps(mnt_dir)};
+var APP = {json.dumps(app_bundle)};
+var LOG = {json.dumps(log_path)};
+var SELF_SH = {json.dumps(sh_path)};
+var SELF_JS = {json.dumps(jxa_path)};
+
+function runShell(cmd) {{
+  var task = $.NSTask.alloc.init;
+  task.launchPath = "/bin/bash";
+  task.arguments = ["-c", cmd + ' >> "' + LOG + '" 2>&1'];
+  task.launch;
+  task.waitUntilExit;
+  return task.terminationStatus;
+}}
+function pumpUI() {{
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+}}
+function colorHex(r, g, b, a) {{
+  return $.NSColor.colorWithSRGBRedGreenBlueAlpha(r / 255.0, g / 255.0, b / 255.0, a);
+}}
+
+var app = $.NSApplication.sharedApplication;
+app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+
+var W = 420, H = 156;
+var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  $.NSMakeRect(0, 0, W, H),
+  $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskFullSizeContentView,
+  $.NSBackingStoreBuffered,
+  false
+);
+win.titlebarAppearsTransparent = true;
+win.titleVisibility = $.NSWindowTitleHidden;
+win.movableByWindowBackground = true;
+win.backgroundColor = colorHex(22, 17, 14, 1.0);
+win.level = $.NSFloatingWindowLevel;
+win.hasShadow = true;
+win.center;
+
+var content = win.contentView;
+content.wantsLayer = true;
+content.layer.cornerRadius = 12;
+content.layer.borderWidth = 1;
+content.layer.borderColor = colorHex(224, 172, 115, 0.28).CGColor;
+
+var titleLbl = $.NSTextField.labelWithString("SCORM Studio");
+titleLbl.frame = $.NSMakeRect(28, H - 52, W - 56, 26);
+titleLbl.font = $.NSFont.boldSystemFontOfSize(17);
+titleLbl.textColor = colorHex(247, 239, 230, 1.0);
+content.addSubview(titleLbl);
+
+var subLbl = $.NSTextField.labelWithString("Updating to the latest version");
+subLbl.frame = $.NSMakeRect(28, H - 72, W - 56, 18);
+subLbl.font = $.NSFont.systemFontOfSize(12);
+subLbl.textColor = colorHex(146, 126, 108, 1.0);
+content.addSubview(subLbl);
+
+var bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(28, 52, W - 56, 12));
+bar.indeterminate = false;
+bar.minValue = 0;
+bar.maxValue = 100;
+bar.doubleValue = 10;
+bar.style = $.NSProgressIndicatorStyleBar;
+content.addSubview(bar);
+
+var statusLbl = $.NSTextField.labelWithString("Waiting for SCORM Studio to close...");
+statusLbl.frame = $.NSMakeRect(28, 22, W - 56, 18);
+statusLbl.font = $.NSFont.systemFontOfSize(12);
+statusLbl.textColor = colorHex(203, 184, 166, 1.0);
+content.addSubview(statusLbl);
+
+function setProgress(pct, msg) {{
+  bar.doubleValue = pct;
+  statusLbl.stringValue = msg;
+  win.displayIfNeeded;
+  pumpUI();
+}}
+
+win.makeKeyAndOrderFront(null);
+app.activateIgnoringOtherApps(true);
+pumpUI();
+
+runShell('echo "==== SCORM Studio macOS Update $(date) ===="');
+setProgress(15, "Waiting for SCORM Studio to close...");
+for (var i = 0; i < 50; i++) {{
+  if (runShell('kill -0 ' + OLD_PID + ' 2>/dev/null') !== 0) break;
+  $.NSThread.sleepForTimeInterval(0.2);
+  pumpUI();
+}}
+
+setProgress(35, "Mounting update image...");
+runShell('mkdir -p "' + MNT + '" && hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
+var swapped = false;
+if (runShell('hdiutil attach "' + DMG + '" -nobrowse -quiet -mountpoint "' + MNT + '"') === 0) {{
+  setProgress(65, "Installing new version...");
+  var src = MNT + "/SCORM Studio.app";
+  if (runShell('[ -d "' + src + '" ] && rm -rf "' + APP + '" && ditto "' + src + '" "' + APP + '"') === 0) {{
+    runShell('xattr -cr "' + APP + '" 2>/dev/null || true');
+    swapped = true;
+  }}
+  runShell('hdiutil detach "' + MNT + '" -quiet 2>/dev/null || true');
+}}
+
+if (swapped) {{
+  setProgress(95, "Relaunching SCORM Studio...");
+  runShell('rm -f "' + DMG + '" "' + SELF_SH + '" "' + SELF_JS + '"');
+  runShell('open -n "' + APP + '"');
+  setProgress(100, "Updated! Launching now...");
+  $.NSThread.sleepForTimeInterval(1.2);
+}} else {{
+  win.orderOut(null);
+  var alert = $.NSAlert.alloc.init;
+  alert.alertStyle = $.NSAlertStyleWarning;
+  alert.messageText = "SCORM Studio Update Could Not Complete";
+  alert.informativeText = "The update image has been downloaded. You can open it to drag SCORM Studio into Applications manually, or check the update log.";
+  alert.addButtonWithTitle("Open DMG");
+  alert.addButtonWithTitle("Open Log");
+  alert.addButtonWithTitle("Close");
+  var resp = alert.runModal;
+  if (resp === $.NSAlertFirstButtonReturn) {{
+    runShell('open "' + DMG + '"');
+  }} else if (resp === $.NSAlertSecondButtonReturn) {{
+    runShell('open "' + LOG + '"');
+  }}
+  runShell('rm -f "' + SELF_SH + '" "' + SELF_JS + '"');
+}}
+'''
+                with open(jxa_path, "w", encoding="utf-8") as jf:
+                    jf.write(jxa_code)
                 clean_env = {
                     k: v for k, v in os.environ.items()
                     if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
                 }
                 clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-                subprocess.Popen(["/bin/bash", sh_path], env=clean_env, start_new_session=True, close_fds=True)
+                try:
+                    subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", jxa_path], env=clean_env, start_new_session=True, close_fds=True)
+                except Exception:
+                    subprocess.Popen(["/bin/bash", sh_path], env=clean_env, start_new_session=True, close_fds=True)
                 threading.Timer(1.0, _shutdown_for_update).start()
             except Exception as e:
                 _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})
@@ -745,6 +884,7 @@ def api_update_apply():
             _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
             log_path = os.path.join(tmp_dir, "scorm_studio_update.log")
             bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
+            ps1_path = os.path.join(tmp_dir, "scorm_studio_updater.ps1")
             with open(bat_path, "w", encoding="utf-8") as bf:
                 bf.write(
                     "@echo off\r\n"
@@ -757,8 +897,6 @@ def api_update_apply():
                     'echo ==== SCORM Studio Update %DATE% %TIME% ==== > "%LOG%"\r\n'
                     "echo.\r\n"
                     "echo   Updating SCORM Studio...\r\n"
-                    "echo   Please keep this window open.\r\n"
-                    "echo.\r\n"
                     "echo   [1/3] Waiting for SCORM Studio to close...\r\n"
                     "timeout /t 2 /nobreak >nul\r\n"
                     "set /a MTRIES=0\r\n"
@@ -772,14 +910,9 @@ def api_update_apply():
                     "  timeout /t 1 /nobreak >nul\r\n"
                     "  goto do_move\r\n"
                     ")\r\n"
-                    "echo.\r\n"
                     "echo   [ERROR] Could not replace SCORM_Studio.exe after 30 tries.\r\n"
-                    "echo   Your file may be locked by antivirus/DLP or permissions.\r\n"
                     'echo   Downloaded file: "%NEW_EXE%"\r\n'
                     'echo   Log file:        "%LOG%"\r\n'
-                    "echo.\r\n"
-                    "echo   Relaunching the previous version...\r\n"
-                    'echo FAILED after 30 tries >> "%LOG%"\r\n'
                     'set "_MEIPASS2="\r\n'
                     'set "_PYI_APPLICATION_HOME_DIR="\r\n'
                     'set "_PYI_ARCHIVE_FILE="\r\n'
@@ -790,18 +923,150 @@ def api_update_apply():
                     "goto cleanup\r\n"
                     ":moved\r\n"
                     "echo   [3/3] Starting updated SCORM Studio...\r\n"
-                    'echo SUCCESS: moved update and launching >> "%LOG%"\r\n'
                     'set "_MEIPASS2="\r\n'
                     'set "_PYI_APPLICATION_HOME_DIR="\r\n'
                     'set "_PYI_ARCHIVE_FILE="\r\n'
                     'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
                     'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
                     'start "" "%CUR_EXE%"\r\n'
-                    "echo   Launched! Closing this window in 2 seconds...\r\n"
                     "timeout /t 2 /nobreak >nul\r\n"
                     ":cleanup\r\n"
                     'del "%~f0"\r\n'
                 )
+
+            ps_new = new_exe.replace("'", "''")
+            ps_cur = cur_exe.replace("'", "''")
+            ps_log = log_path.replace("'", "''")
+            ps_bat = bat_path.replace("'", "''")
+            ps_self = ps1_path.replace("'", "''")
+            ps1_code = f'''Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$newExe = '{ps_new}'
+$curExe = '{ps_cur}'
+$logPath = '{ps_log}'
+$batPath = '{ps_bat}'
+$selfPath = '{ps_self}'
+$oldPid = {os.getpid()}
+
+"==== SCORM Studio Windows Update $(Get-Date) ====" | Out-File -FilePath $logPath -Encoding UTF8
+
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SCORM Studio Updater" Height="175" Width="430"
+        WindowStartupLocation="CenterScreen" WindowStyle="None"
+        AllowsTransparency="True" Background="Transparent" Topmost="True" ResizeMode="NoResize">
+  <Border Background="#16110E" BorderBrush="#4A3828" BorderThickness="1" CornerRadius="14" Padding="24,20">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="24" ShadowDepth="0" Opacity="0.55" Color="#000000"/>
+    </Border.Effect>
+    <StackPanel>
+      <TextBlock Text="SCORM Studio" FontFamily="Segoe UI" FontSize="18" FontWeight="SemiBold" Foreground="#F7EFE6"/>
+      <TextBlock Name="SubText" Text="Updating to the latest version" FontFamily="Segoe UI" FontSize="12" Foreground="#927E6C" Margin="0,2,0,16"/>
+      <Grid Height="10" Margin="0,0,0,10">
+        <Border Background="#291F19" CornerRadius="5"/>
+        <Border Name="BarFill" Background="#E0AC73" CornerRadius="5" HorizontalAlignment="Left" Width="38"/>
+      </Grid>
+      <TextBlock Name="StatusText" Text="Waiting for SCORM Studio to close..." FontFamily="Segoe UI" FontSize="12.5" Foreground="#CBB8A6" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Name="BtnRow" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Visibility="Collapsed">
+        <Button Name="LogBtn" Content="Open Log" Padding="12,5" Margin="0,0,8,0" Background="#291F19" Foreground="#F7EFE6" BorderBrush="#4A3828" Cursor="Hand"/>
+        <Button Name="RelaunchBtn" Content="Relaunch Previous" Padding="12,5" Margin="0,0,8,0" Background="#E0AC73" Foreground="#16110E" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"/>
+        <Button Name="CloseBtn" Content="Close" Padding="12,5" Background="#291F19" Foreground="#CBB8A6" BorderBrush="#4A3828" Cursor="Hand"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+"@
+
+$reader = New-Object System.Xml.XmlNodeReader $xaml
+$win = [Windows.Markup.XamlReader]::Load($reader)
+$barFill = $win.FindName("BarFill")
+$statusText = $win.FindName("StatusText")
+$subText = $win.FindName("SubText")
+$btnRow = $win.FindName("BtnRow")
+$logBtn = $win.FindName("LogBtn")
+$relaunchBtn = $win.FindName("RelaunchBtn")
+$closeBtn = $win.FindName("CloseBtn")
+$maxBarW = 380
+
+function Clear-PyiEnv {{
+  Remove-Item Env:_MEIPASS2, Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
+  Get-ChildItem Env: | Where-Object {{ $_.Name -like "_PYI_*" }} | ForEach-Object {{ Remove-Item "Env:$($_.Name)" -ErrorAction SilentlyContinue }}
+  $env:PYINSTALLER_RESET_ENVIRONMENT = "1"
+}}
+
+function Set-UiProgress($pct, $msg) {{
+  $barFill.Width = [Math]::Max(8, [Math]::Round($maxBarW * ($pct / 100.0)))
+  $statusText.Text = $msg
+}}
+
+$logBtn.Add_Click({{ if (Test-Path $logPath) {{ Start-Process notepad.exe $logPath }} }})
+$relaunchBtn.Add_Click({{
+  Clear-PyiEnv
+  if (Test-Path $curExe) {{ Start-Process -FilePath $curExe }}
+  $win.Close()
+}})
+$closeBtn.Add_Click({{ $win.Close() }})
+
+$script:phase = "wait"
+$script:waitCount = 0
+$script:moveCount = 0
+$script:doneTicks = 0
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(400)
+$timer.Add_Tick({{
+  if ($script:phase -eq "wait") {{
+    $script:waitCount++
+    $proc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+    if (-not $proc -or $script:waitCount -ge 15) {{
+      $script:phase = "move"
+      Set-UiProgress 22 "Installing update..."
+    }} else {{
+      $p = [Math]::Min(20, 8 + $script:waitCount)
+      Set-UiProgress $p "Waiting for SCORM Studio to close..."
+    }}
+  }} elseif ($script:phase -eq "move") {{
+    $script:moveCount++
+    $pct = [Math]::Min(88, 25 + ($script:moveCount * 2))
+    Set-UiProgress $pct "Installing update (attempt $($script:moveCount)/30)..."
+    try {{
+      Move-Item -Path $newExe -Destination $curExe -Force -ErrorAction Stop
+      "SUCCESS: replaced $curExe on attempt $($script:moveCount)" | Add-Content -Path $logPath
+      $script:phase = "launch"
+      Set-UiProgress 95 "Starting updated SCORM Studio..."
+      Clear-PyiEnv
+      Start-Process -FilePath $curExe
+    }} catch {{
+      "Attempt $($script:moveCount) failed: $($_.Exception.Message)" | Add-Content -Path $logPath
+      if ($script:moveCount -ge 30) {{
+        $timer.Stop()
+        $win.Height = 220
+        $subText.Text = "Update could not replace the file"
+        $subText.Foreground = "#FCA5A5"
+        $barFill.Background = "#EF4444"
+        Set-UiProgress 100 "File locked or permission denied. Check log or relaunch previous."
+        $btnRow.Visibility = "Visible"
+      }}
+    }}
+  }} elseif ($script:phase -eq "launch") {{
+    $script:doneTicks++
+    if ($script:doneTicks -ge 4) {{
+      $timer.Stop()
+      Remove-Item $batPath -Force -ErrorAction SilentlyContinue
+      $win.Close()
+    }} else {{
+      Set-UiProgress 100 "Updated! Launching now..."
+    }}
+  }}
+}})
+
+$win.Add_Loaded({{ $timer.Start() }})
+$win.ShowDialog() | Out-Null
+Remove-Item $selfPath -Force -ErrorAction SilentlyContinue
+'''
+            with open(ps1_path, "w", encoding="utf-8") as pf:
+                pf.write(ps1_code)
+
             clean_env = {
                 k: v for k, v in os.environ.items()
                 if k not in ("_MEIPASS2", "PYTHONHOME", "PYTHONPATH") and not k.startswith("_PYI_")
@@ -813,8 +1078,15 @@ def api_update_apply():
                     if os.path.normcase(os.path.normpath(p)) != os.path.normcase(os.path.normpath(meipass))
                 )
             clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-            # Show a small visible updater window (CREATE_NEW_CONSOLE) so the user always sees live status
-            subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x00000010, close_fds=True)
+            try:
+                subprocess.Popen(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-STA", "-File", ps1_path],
+                    env=clean_env,
+                    creationflags=0x08000000,
+                    close_fds=True,
+                )
+            except Exception:
+                subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x00000010, close_fds=True)
             threading.Timer(1.0, _shutdown_for_update).start()
         except Exception as e:
             _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})
