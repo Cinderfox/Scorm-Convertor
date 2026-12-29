@@ -113,11 +113,13 @@ function togglePlay() {
     return;
   }
   lastTickMs = performance.now();
-  const clips = getAllClips();
+  const _activeLang = (typeof getActiveStudioAudioLang === 'function') ? getActiveStudioAudioLang() : 'English';
+  const clips = getAllClips().filter(c => (typeof getCueLang === 'function' ? getCueLang(c) : 'English') === _activeLang);
 
   const tick = (now) => {
     if (!isPlaying) return;
-    const clips = getAllClips();
+    const _curLang = (typeof getActiveStudioAudioLang === 'function') ? getActiveStudioAudioLang() : 'English';
+    const clips = getAllClips().filter(c => (typeof getCueLang === 'function' ? getCueLang(c) : 'English') === _curLang);
     const dt = Math.max(0, (now - lastTickMs) / 1000);
     lastTickMs = now;
     const prevSec = playheadSec;
@@ -331,9 +333,11 @@ function _syncAddAudioBtnUI() {
 }
 
 // Upload 1 or more MP3s at a given timeline timestamp in a single batch
-async function attachAudioFilesAt(filesInput, targetSec) {
+async function attachAudioFilesAt(filesInput, targetSec, targetLang = null) {
   const files = Array.isArray(filesInput) ? filesInput.filter(Boolean) : [filesInput].filter(Boolean);
   if (!files.length) return;
+  const uploadLang = targetLang || pendingUploadLang || ((typeof getActiveStudioAudioLang === 'function') ? getActiveStudioAudioLang() : 'English');
+  pendingUploadLang = null;
   _pendingAudioUploads += files.length;
   _syncAddAudioBtnUI();
 
@@ -358,6 +362,7 @@ async function attachAudioFilesAt(filesInput, targetSec) {
       acrossSlides: true,
       endSlide: null,
       loop: false,
+      lang: uploadLang,
       label: file.name,
     };
     cues.push(cue);
@@ -389,6 +394,7 @@ async function attachAudioFilesAt(filesInput, targetSec) {
     fd.append('delayMs', String(delayAfterStepMs));
     fd.append('durations', JSON.stringify(durations.map(d => Number(d.toFixed(2)))));
     fd.append('acrossSlides', 'true');
+    fd.append('lang', uploadLang);
 
     const res = await fetch('/api/studio/audio/batch', { method: 'POST', body: fd });
     if (!res.ok) {

@@ -1994,6 +1994,124 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       opacity: 0.42 !important;
       filter: grayscale(0.75);
     }
+    .lang-picker-wrap {
+      position: relative;
+      display: none;
+      align-items: center;
+    }
+    .lang-picker-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #1e293b;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .lang-picker-btn:hover {
+      border-color: #2563eb;
+      background: #f8fafc;
+    }
+    .lang-picker-btn svg {
+      width: 14px;
+      height: 14px;
+      fill: currentColor;
+      opacity: 0.78;
+    }
+    .lang-picker-menu {
+      position: absolute;
+      bottom: calc(100% + 10px);
+      right: 0;
+      min-width: 168px;
+      padding: 6px;
+      border-radius: 12px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      box-shadow: 0 14px 34px rgba(15, 23, 42, 0.18);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 200;
+    }
+    .lang-picker-menu.open {
+      display: flex;
+    }
+    .lang-picker-head {
+      padding: 5px 10px 4px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #64748b;
+    }
+    .lang-picker-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: #1e293b;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .lang-picker-item:hover {
+      background: #f1f5f9;
+    }
+    .lang-picker-item.active {
+      background: rgba(37, 99, 235, 0.1);
+      color: #1d4ed8;
+      font-weight: 700;
+    }
+    .lang-picker-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #2563eb;
+      flex-shrink: 0;
+    }
+    body.theme-dark .lang-picker-btn {
+      background: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+    }
+    body.theme-dark .lang-picker-btn:hover {
+      border-color: #60a5fa;
+      background: #273549;
+    }
+    body.theme-dark .lang-picker-menu {
+      background: #0f172a;
+      border-color: #334155;
+      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.5);
+    }
+    body.theme-dark .lang-picker-head {
+      color: #94a3b8;
+    }
+    body.theme-dark .lang-picker-item {
+      color: #e2e8f0;
+    }
+    body.theme-dark .lang-picker-item:hover {
+      background: #1e293b;
+    }
+    body.theme-dark .lang-picker-item.active {
+      background: rgba(96, 165, 250, 0.16);
+      color: #93c5fd;
+    }
+    body.theme-dark .lang-picker-dot {
+      background: #60a5fa;
+    }
     .ppt-hidden {
       opacity: 0 !important;
       pointer-events: none !important;
@@ -2647,6 +2765,14 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
       <div class="control-right">
         <span class="lock-hint-pill" id="lock-hint-pill" aria-live="polite"></span>
+        <div class="lang-picker-wrap" id="audio-lang-wrap">
+          <button type="button" class="lang-picker-btn" id="audio-lang-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Audio Language">
+            <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2zm7.93 9h-3.17a15.3 15.3 0 0 0-1.3-5.13A8.03 8.03 0 0 1 19.93 11zM12 4.04c.83 1.2 1.98 3.63 2.38 6.96H9.62C10.02 7.67 11.17 5.24 12 4.04zM8.54 5.87A15.3 15.3 0 0 0 7.24 11H4.07a8.03 8.03 0 0 1 4.47-5.13zM4.07 13h3.17a15.3 15.3 0 0 0 1.3 5.13A8.03 8.03 0 0 1 4.07 13zM12 19.96c-.83-1.2-1.98-3.63-2.38-6.96h4.76c-.4 3.33-1.55 5.76-2.38 6.96zm3.46-1.83A15.3 15.3 0 0 0 16.76 13h3.17a8.03 8.03 0 0 1-4.47 5.13z"/></svg>
+            <span id="audio-lang-label">English</span>
+            <svg viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M7 14l5-5 5 5z"/></svg>
+          </button>
+          <div class="lang-picker-menu" id="audio-lang-menu" role="menu"></div>
+        </div>
         <button class="speed-btn" id="speed-btn" onclick="cyclePlaybackSpeed()" data-tip="Playback Speed" aria-label="Playback Speed" style="display:none;">1x</button>
         <div class="vol-control">
           <button class="fullscreen-btn" id="mute-btn" onclick="toggleMute()" data-tip="Mute Audio" aria-label="Mute or Unmute Audio">
@@ -2700,6 +2826,89 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     const audioData = __AUDIO_DATA_JSON__;
     const activeAudioPlayers = [];
     const activeAudioTimers = [];
+    const audioLanguages = (playerSettings && Array.isArray(playerSettings.audioLanguages) && playerSettings.audioLanguages.length)
+      ? playerSettings.audioLanguages.map(l => (l && typeof l === 'object') ? String(l.label || l.code || '').trim() : String(l || '').trim()).filter(Boolean)
+      : ['English'];
+    const defaultAudioLang = (playerSettings && playerSettings.defaultAudioLang && audioLanguages.indexOf(String(playerSettings.defaultAudioLang).trim()) !== -1)
+      ? String(playerSettings.defaultAudioLang).trim()
+      : audioLanguages[0];
+    let audioLangEpoch = 0;
+    let activeAudioLang = (() => {
+      try {
+        const saved = localStorage.getItem('scorm_audio_lang');
+        if (saved && audioLanguages.indexOf(saved) !== -1) return saved;
+      } catch (_) {}
+      return defaultAudioLang;
+    })();
+    function _getCueLang(cue) {
+      return (cue && cue.lang) ? String(cue.lang).trim() : defaultAudioLang;
+    }
+    function _renderAudioLangMenu() {
+      const wrap = document.getElementById('audio-lang-wrap');
+      const btn = document.getElementById('audio-lang-btn');
+      const lbl = document.getElementById('audio-lang-label');
+      const menu = document.getElementById('audio-lang-menu');
+      if (!wrap || !btn || !lbl || !menu) return;
+      if (audioLanguages.length <= 1) {
+        wrap.style.display = 'none';
+        return;
+      }
+      wrap.style.display = 'inline-flex';
+      lbl.textContent = activeAudioLang;
+      menu.innerHTML = '<div class="lang-picker-head">Audio Track</div>' + audioLanguages.map(l => {
+        const isAct = (l === activeAudioLang);
+        const safe = l.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        return `<button type="button" class="lang-picker-item${isAct ? ' active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" data-lang="${safe}"><span>${safe}</span>${isAct ? '<span class="lang-picker-dot"></span>' : ''}</button>`;
+      }).join('');
+      menu.querySelectorAll('[data-lang]').forEach(item => {
+        item.onclick = (ev) => {
+          ev.stopPropagation();
+          menu.classList.remove('open');
+          btn.setAttribute('aria-expanded', 'false');
+          setAudioLanguage(item.dataset.lang);
+        };
+      });
+    }
+    function _initAudioLangSelector() {
+      const btn = document.getElementById('audio-lang-btn');
+      const menu = document.getElementById('audio-lang-menu');
+      if (!btn || !menu) return;
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const nextOpen = !menu.classList.contains('open');
+        menu.classList.toggle('open', nextOpen);
+        btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      };
+      document.addEventListener('click', () => {
+        menu.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+      });
+      _renderAudioLangMenu();
+    }
+    _initAudioLangSelector();
+    function setAudioLanguage(newLang) {
+      const target = String(newLang || '').trim();
+      if (!target || audioLanguages.indexOf(target) === -1) return;
+      if (target === activeAudioLang) return;
+      let resumeSec = 0;
+      activeAudioPlayers.forEach(entry => {
+        if (entry && entry.audio && !entry.audio.ended && entry.audio.currentTime > resumeSec) {
+          resumeSec = entry.audio.currentTime;
+        }
+      });
+      audioLangEpoch += 1;
+      activeAudioLang = target;
+      try { localStorage.setItem('scorm_audio_lang', activeAudioLang); } catch (_) {}
+      _renderAudioLangMenu();
+      stopAllAudio(null);
+      // Start the new language immediately inside the user click gesture (no setTimeout delay)
+      if (typeof syncSlideAudioAtSec === 'function') {
+        const curSec = (typeof _getCurrentSlideElapsedSec === 'function') ? _getCurrentSlideElapsedSec() : resumeSec;
+        syncSlideAudioAtSec(currentSlide, Math.max(resumeSec, curSec), true);
+      } else {
+        playStepAudio(currentSlide, currentStep, resumeSec, true);
+      }
+    }
 
     function _slideGlobalStartSec(slideIdx) {
       let acc = 0;
@@ -2718,7 +2927,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       for (let i = activeAudioPlayers.length - 1; i >= 0; i--) {
         const entry = activeAudioPlayers[i];
         const spillsIntoTarget = entry.audio.loop || (entry.cueEndGlobalSec === Infinity) || (entry.cueEndGlobalSec > targetStartSec + 0.05);
+        const sameLang = !entry.lang || entry.lang === activeAudioLang;
         const keep = (
+          sameLang &&
           targetSlideIdx !== null &&
           entry.acrossSlides &&
           targetSlideIdx >= entry.startSlide &&
@@ -2812,6 +3023,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         audio: a,
         baseVolume: baseVol,
         audioKey: cue.audioKey,
+        lang: _getCueLang(cue),
         acrossSlides: false,
         startSlide: slideIdx,
         endSlide: null,
@@ -2879,15 +3091,24 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
     }
 
-    function playStepAudio(slideIdx, stepIdx) {
+    function playStepAudio(slideIdx, stepIdx, resumeAtSec = 0, immediateStart = false) {
       const meta = slideMeta[slideIdx];
       if (!meta || !Array.isArray(meta.audioCues) || !meta.audioCues.length) return;
-      const stepCues = meta.audioCues.filter(cue => (cue.triggerStep === null || cue.triggerStep === undefined) && Number(cue.step) === Number(stepIdx));
+      const myEpoch = audioLangEpoch;
+      const baseCues = meta.audioCues.filter(cue => (cue.triggerStep === null || cue.triggerStep === undefined) && Number(cue.step) === Number(stepIdx));
+      let stepCues = baseCues.filter(cue => _getCueLang(cue) === activeAudioLang);
+      // Only fall back to default language if this entire slide has NO audio in the selected language
+      if (!stepCues.length && activeAudioLang !== defaultAudioLang) {
+        const slideHasActiveLang = meta.audioCues.some(cue => (cue.triggerStep === null || cue.triggerStep === undefined) && _getCueLang(cue) === activeAudioLang);
+        if (!slideHasActiveLang) {
+          stepCues = baseCues.filter(cue => _getCueLang(cue) === defaultAudioLang);
+        }
+      }
       if (stepCues.length) {
-        // Stop previous step-local audio so each animation step's voiceover plays cleanly
         for (let i = activeAudioPlayers.length - 1; i >= 0; i--) {
           const entry = activeAudioPlayers[i];
-          if (!entry.acrossSlides) {
+          if (!entry.acrossSlides || (entry.lang && entry.lang !== activeAudioLang)) {
+            if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
             try { entry.audio.pause(); entry.audio.currentTime = 0; } catch (e) {}
             activeAudioPlayers.splice(i, 1);
           }
@@ -2897,9 +3118,9 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         const src = audioData[cue.audioKey];
         if (!src) return;
         if (activeAudioPlayers.some(e => e.audioKey === cue.audioKey && !e.audio.paused)) return;
-        const delay = Math.max(0, Number(cue.delayMs) || 0);
-        const timer = setTimeout(() => {
-          if (currentSlide !== slideIdx) return;
+        const delay = (immediateStart || resumeAtSec > 0) ? 0 : Math.max(0, Number(cue.delayMs) || 0);
+        const startOne = () => {
+          if (currentSlide !== slideIdx || myEpoch !== audioLangEpoch) return;
           try {
             const a = new Audio(src);
             a.loop = false;
@@ -2909,7 +3130,14 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             a.volume = Math.min(1, Math.max(0, baseVol * playerVolume));
             const cropSec = Number(cue.durationSec);
             const trimIn = Math.max(0, Number(cue.trimStartSec) || 0);
-            if (trimIn > 0) a.addEventListener('loadedmetadata', () => { try { a.currentTime = trimIn; } catch (_) {} }, { once: true });
+            const seekTarget = trimIn + Math.max(0, Number(resumeAtSec) || 0);
+            if (seekTarget > 0) a.addEventListener('loadedmetadata', () => {
+              if (myEpoch !== audioLangEpoch) return;
+              try {
+                const maxT = (isFinite(a.duration) && a.duration > 0.2) ? (a.duration - 0.1) : seekTarget;
+                a.currentTime = Math.min(seekTarget, maxT);
+              } catch (_) {}
+            }, { once: true });
             const stepsCount = Math.max(1, linearLimitOf(meta));
             const stTimes = Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
             const stepStartSec = stTimes ? (Number(stTimes[Math.min(Number(cue.step) || 0, stTimes.length - 1)]) || 0) : 0;
@@ -2920,6 +3148,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
               audio: a,
               baseVolume: baseVol,
               audioKey: cue.audioKey,
+              lang: _getCueLang(cue),
               acrossSlides: !!cue.acrossSlides,
               startSlide: slideIdx,
               endSlide: (cue.endSlide !== undefined && cue.endSlide !== null) ? Number(cue.endSlide) : null,
@@ -2934,15 +3163,21 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             };
             a.addEventListener('ended', stopNow);
             if (cropSec > 0 && !(cue.loop && cue.acrossSlides)) {
-              entry.stopTimer = setTimeout(stopNow, Math.round(cropSec * 1000));
+              const remainMs = Math.max(200, Math.round((cropSec - Math.max(0, Number(resumeAtSec) || 0)) * 1000));
+              entry.stopTimer = setTimeout(stopNow, remainMs);
               a.addEventListener('timeupdate', () => { if (a.currentTime >= (trimIn + cropSec)) stopNow(); });
             }
             activeAudioPlayers.push(entry);
             const pr = a.play();
             if (pr && pr.catch) pr.catch(() => { _unlockBlockedAudio(); });
           } catch (e) {}
-        }, delay);
-        activeAudioTimers.push(timer);
+        };
+        if (delay <= 0) {
+          startOne();
+        } else {
+          const timer = setTimeout(startOne, delay);
+          activeAudioTimers.push(timer);
+        }
       });
     }
 
@@ -2960,7 +3195,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       }
       const meta = slideMeta[slideIdx];
       if (!meta || !Array.isArray(meta.audioCues)) return;
-      const cue = meta.audioCues.find(c => Number(c.triggerStep) === Number(triggerStepIdx));
+      const trigMatches = meta.audioCues.filter(c => Number(c.triggerStep) === Number(triggerStepIdx));
+      const cue = trigMatches.find(c => _getCueLang(c) === activeAudioLang)
+        || trigMatches.find(c => _getCueLang(c) === defaultAudioLang)
+        || trigMatches[0];
       if (!cue) return;
       const src = audioData[cue.audioKey];
       if (!src) return;
@@ -3516,13 +3754,16 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function syncSlideAudioAtSec(slideIdx, targetSec, shouldPlay) {
-      stopNonLoopedAudio();
+      stopAllAudio(null);
       const meta = slideMeta[slideIdx];
       if (!meta || !Array.isArray(meta.audioCues) || !meta.audioCues.length) return;
+      const slideNonTrig = meta.audioCues.filter(c => c.triggerStep === null || c.triggerStep === undefined);
+      const slideHasActiveLang = slideNonTrig.some(c => _getCueLang(c) === activeAudioLang);
+      const targetLang = slideHasActiveLang ? activeAudioLang : defaultAudioLang;
       const stepsCount = Math.max(1, linearLimitOf(meta));
       const stTimes = Array.isArray(meta.stepTimes) && meta.stepTimes.length >= stepsCount ? meta.stepTimes : null;
-      meta.audioCues.forEach(cue => {
-        if (cue.triggerStep !== null && cue.triggerStep !== undefined) return;
+      slideNonTrig.forEach(cue => {
+        if (_getCueLang(cue) !== targetLang) return;
         const stIdx = Math.max(0, Number(cue.step) || 0);
         const stepStartSec = stTimes ? (Number(stTimes[Math.min(stIdx, stTimes.length - 1)]) || 0) : 0;
         const cueStartSec = stepStartSec + Math.max(0, Number(cue.delayMs) || 0) / 1000;
@@ -3558,6 +3799,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
             audio: a,
             baseVolume: baseVol,
             audioKey: cue.audioKey,
+            lang: _getCueLang(cue),
             acrossSlides: !!cue.acrossSlides,
             startSlide: slideIdx,
             endSlide: (cue.endSlide !== undefined && cue.endSlide !== null) ? Number(cue.endSlide) : null,

@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.16"
+APP_VERSION = "1.0.17"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -56,7 +57,27 @@ DEFAULT_PLAYER_SETTINGS = {
     "showMenu": True,
     "showSpeed": False,
     "playerTheme": "light",
+    "audioLanguages": ["English"],
+    "defaultAudioLang": "English",
 }
+
+
+def _sanitize_audio_languages(raw_langs):
+    cleaned = []
+    seen = set()
+    for item in (raw_langs or []):
+        if isinstance(item, dict):
+            name = str(item.get("label") or item.get("code") or "").strip()[:40]
+        else:
+            name = str(item or "").strip()[:40]
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(name)
+    if not cleaned:
+        cleaned = ["English"]
+    return cleaned
 
 active_presentation = {
     "project_id": "default",
@@ -1306,6 +1327,15 @@ def api_studio_update_settings():
         ps["showSpeed"] = bool(payload["showSpeed"])
     if payload.get("playerTheme") in ("dark", "light"):
         ps["playerTheme"] = payload["playerTheme"]
+    if "audioLanguages" in payload and isinstance(payload["audioLanguages"], list):
+        ps["audioLanguages"] = _sanitize_audio_languages(payload["audioLanguages"])
+        if ps.get("defaultAudioLang") not in ps["audioLanguages"]:
+            ps["defaultAudioLang"] = ps["audioLanguages"][0]
+    if "defaultAudioLang" in payload:
+        d_name = str(payload.get("defaultAudioLang") or "").strip()[:40]
+        langs = _sanitize_audio_languages(ps.get("audioLanguages"))
+        if d_name in langs:
+            ps["defaultAudioLang"] = d_name
     active_presentation["player_settings"] = ps
     _save_studio_state()
     return jsonify({"status": "success", "playerSettings": ps})
@@ -1775,13 +1805,21 @@ def api_studio_add_audio():
     b64_str = base64.b64encode(raw_bytes).decode("ascii")
     active_presentation["audio_data"][audio_key] = f"data:{mime};base64,{b64_str}"
 
-    # If attaching to an interactive click trigger, replace any existing MP3 on that same trigger (no overlap)
+    ps = active_presentation.get("player_settings") or DEFAULT_PLAYER_SETTINGS
+    default_lang = str(ps.get("defaultAudioLang") or "English").strip() or "English"
+    cue_lang = str(request.form.get("lang") or default_lang).strip()[:40] or default_lang
+
+    # If attaching to an interactive click trigger, replace any existing MP3 on that same trigger + lang (no overlap)
     if trigger_step is not None:
-        old_cues = [c for c in slides[slide_idx].get("audioCues", []) if c.get("triggerStep") == trigger_step]
+        old_cues = [
+            c for c in slides[slide_idx].get("audioCues", [])
+            if c.get("triggerStep") == trigger_step and (c.get("lang") or default_lang) == cue_lang
+        ]
         for oc in old_cues:
             active_presentation["audio_data"].pop(oc.get("audioKey"), None)
         slides[slide_idx]["audioCues"] = [
-            c for c in slides[slide_idx].get("audioCues", []) if c.get("triggerStep") != trigger_step
+            c for c in slides[slide_idx].get("audioCues", [])
+            if not (c.get("triggerStep") == trigger_step and (c.get("lang") or default_lang) == cue_lang)
         ]
 
     cue = {
@@ -1795,6 +1833,7 @@ def api_studio_add_audio():
         "acrossSlides": False if trigger_step is not None else across_slides,
         "endSlide": end_slide,
         "loop": loop_audio,
+        "lang": cue_lang,
         "label": os.path.basename(audio_file.filename),
     }
     slides[slide_idx].setdefault("audioCues", []).append(cue)
@@ -1848,6 +1887,9 @@ def api_studio_add_audio_batch():
         mime = "audio/mpeg" if ext == ".mp3" else ("audio/wav" if ext == ".wav" else "audio/mp4")
         b64_str = base64.b64encode(raw_bytes).decode("ascii")
         active_presentation["audio_data"][audio_key] = f"data:{mime};base64,{b64_str}"
+        ps = active_presentation.get("player_settings") or DEFAULT_PLAYER_SETTINGS
+        default_lang = str(ps.get("defaultAudioLang") or "English").strip() or "English"
+        cue_lang = str(request.form.get("lang") or default_lang).strip()[:40] or default_lang
         cue = {
             "audioKey": audio_key,
             "step": step_idx,
@@ -1859,6 +1901,7 @@ def api_studio_add_audio_batch():
             "acrossSlides": across_slides,
             "endSlide": None,
             "loop": False,
+            "lang": cue_lang,
             "label": os.path.basename(audio_file.filename),
         }
         slides[slide_idx].setdefault("audioCues", []).append(cue)
@@ -1914,6 +1957,10 @@ def api_studio_update_audio(audio_key):
         found_cue["endSlide"] = int(es) if es not in (None, "", "null") else None
     if "loop" in payload:
         found_cue["loop"] = bool(payload["loop"])
+    if "lang" in payload:
+        new_lang = str(payload.get("lang") or "").strip()[:40]
+        if new_lang:
+            found_cue["lang"] = new_lang
 
     if new_slide_idx != found_slide_idx:
         slides[found_slide_idx]["audioCues"] = [

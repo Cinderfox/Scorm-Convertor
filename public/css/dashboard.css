@@ -1328,7 +1328,7 @@ main.dash-main {
 
 .loading-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 440px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
@@ -1337,12 +1337,14 @@ main.dash-main {
   flex-direction: column;
   gap: 18px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
 }
 
 .loading-head {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .mini-spinner {
@@ -1365,6 +1367,11 @@ main.dash-main {
   font-size: 15px;
   font-weight: 700;
   color: var(--text-primary);
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .progress-steps {

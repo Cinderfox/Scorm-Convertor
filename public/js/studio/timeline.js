@@ -600,6 +600,16 @@ function renderInspector() {
       return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
     };
     const slideSpanText = _fmtAudioSlideSpan(clip.startSec, Number(clip.durationSec) || 5, clip.slideIndex, !!clip.loop, clip.endSlide);
+    const _langsList = (typeof getStudioAudioLanguages === 'function') ? getStudioAudioLanguages() : ['English'];
+    const _curClipLang = (typeof getCueLang === 'function') ? getCueLang(clip) : 'English';
+    const langFieldHtml = _langsList.length > 1 ? `
+      <label class="prop-field">
+        <span>Language Track</span>
+        <select id="insp-lang" class="select-dark" style="width:100%;">
+          ${_langsList.map(l => `<option value="${escapeHtml(l)}"${l === _curClipLang ? ' selected' : ''}>${escapeHtml(l)}</option>`).join('')}
+        </select>
+      </label>
+    ` : '';
     clipHtml = `
       <div class="prop-sub">${slideSpanText} · ${clipDur}s${Number(trimIn) > 0 ? ` (in ${trimIn}s)` : ''}</div>
       <audio id="insp-audio-preview" preload="metadata" style="display:none;" src="/api/studio/audio/${encodeURIComponent(clip.audioKey)}"></audio>
@@ -612,6 +622,7 @@ function renderInspector() {
         </div>
         <input type="range" id="insp-ap-seek" class="insp-ap-seek" min="0" max="1000" step="1" value="0" style="--pct:0%" aria-label="Seek audio preview" />
       </div>
+      ${langFieldHtml}
       <label class="prop-field">
         <span id="insp-vol-label">Volume (${volPct}%)</span>
         <input type="range" id="insp-vol" min="0" max="1" step="0.05" value="${curVol}" style="--pct:${volPct}%" />
@@ -715,8 +726,19 @@ function renderInspector() {
     if (multiClips.length > 1) {
       const avgVol = multiClips.reduce((acc, c) => acc + Math.min(1, Math.max(0, Number(c.volume ?? 1))), 0) / multiClips.length;
       const volPct = Math.round(avgVol * 100);
+      const _langsList = (typeof getStudioAudioLanguages === 'function') ? getStudioAudioLanguages() : ['English'];
+      const multiLangHtml = _langsList.length > 1 ? `
+        <label class="prop-field">
+          <span>Move to Language Track</span>
+          <select id="insp-multi-lang" class="select-dark" style="width:100%;">
+            <option value="">— Keep current —</option>
+            ${_langsList.map(l => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('')}
+          </select>
+        </label>
+      ` : '';
       return _wrapCard(`${multiClips.length} Audio Clips Selected`, `
-        <div class="prop-sub">Drag any selected clip on the timeline to move them together, or adjust below.</div>
+        <div class="prop-sub">Drag any selected clip horizontally to time, or vertically onto another language track.</div>
+        ${multiLangHtml}
         <label class="prop-field">
           <span id="insp-multi-vol-label">Volume (${volPct}%)</span>
           <input type="range" id="insp-multi-vol" min="0" max="1" step="0.05" value="${avgVol.toFixed(2)}" style="--pct:${volPct}%" />
@@ -794,6 +816,24 @@ function renderInspector() {
         })));
       };
     }
+    const ml = document.getElementById('insp-multi-lang');
+    if (ml) {
+      ml.onchange = async () => {
+        const nextLang = ml.value;
+        if (!nextLang) return;
+        multiClips.forEach(mc => {
+          const cObj = (studioState.slides[mc.slideIndex]?.audioCues || []).find(c => c.audioKey === mc.audioKey);
+          if (cObj) cObj.lang = nextLang;
+        });
+        renderAll();
+        await Promise.all(multiClips.map(mc => fetch(`/api/studio/audio/${encodeURIComponent(mc.audioKey)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lang: nextLang }),
+        })));
+        showToast(`Moved ${multiClips.length} clips to ${getLangLabel(nextLang)}`);
+      };
+    }
     const md = document.getElementById('insp-multi-del');
     if (md) {
       md.onclick = () => {
@@ -811,6 +851,23 @@ function renderInspector() {
     const apSeek = document.getElementById('insp-ap-seek');
     const volInput = document.getElementById('insp-vol');
     const volLabel = document.getElementById('insp-vol-label');
+    const langSel = document.getElementById('insp-lang');
+    if (langSel) {
+      langSel.onchange = async () => {
+        const nextLang = langSel.value;
+        const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
+        if (cObj) cObj.lang = nextLang;
+        renderAll();
+        const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lang: nextLang }),
+        });
+        if (r.ok) {
+          showToast(`Moved to ${getLangLabel(nextLang)} track`);
+        }
+      };
+    }
     const initVol = Math.min(1, Math.max(0, Number(clip.volume ?? 1)));
     const fmtTime = (s) => {
       const n = Math.max(0, Math.floor(Number(s) || 0));
@@ -1370,58 +1427,161 @@ function renderTimeline() {
     vLane.appendChild(el);
   });
 
-  // A1 Audio Lane (preserve existing lane order so nudging ahead doesn't swap tracks, while packing non-overlapping clips)
-  const aLane = document.getElementById('audio-lane');
-  aLane.innerHTML = '';
-  const allAudioClips = getAllClips().slice().sort((a, b) => {
-    const la = audioLaneMemory.has(a.audioKey) ? audioLaneMemory.get(a.audioKey) : Number.MAX_SAFE_INTEGER;
-    const lb = audioLaneMemory.has(b.audioKey) ? audioLaneMemory.get(b.audioKey) : Number.MAX_SAFE_INTEGER;
-    return (la - lb) || (a.startSec - b.startSec) || a.audioKey.localeCompare(b.audioKey);
-  });
-  const laneIntervals = [];
-  const clipLanes = new Map();
-  const fitsInLane = (intervals, start, end) => !intervals.some(iv => start < iv.end - 0.01 && end > iv.start + 0.01);
-  allAudioClips.forEach(c => {
-    const cStart = Number(c.startSec) || 0;
-    const cEnd = cStart + Math.max(0.2, Number(c.durationSec) || 5.0);
-    let laneIdx = laneIntervals.findIndex(intervals => fitsInLane(intervals, cStart, cEnd));
-    if (laneIdx === -1) {
-      laneIdx = laneIntervals.length;
-      laneIntervals.push([{ start: cStart, end: cEnd }]);
-    } else {
-      laneIntervals[laneIdx].push({ start: cStart, end: cEnd });
-    }
-    clipLanes.set(c.audioKey, laneIdx);
-    audioLaneMemory.set(c.audioKey, laneIdx);
-  });
-  const laneCount = Math.max(1, laneIntervals.length);
-  const aLaneHeight = Math.max(56, laneCount * 48 + 14);
-  aLane.style.height = aLaneHeight + 'px';
-  const aHdr = document.getElementById('audio-track-header');
-  if (aHdr) aHdr.style.height = aLaneHeight + 'px';
-  const aSub = document.getElementById('audio-track-sub');
-  if (aSub) aSub.textContent = laneCount > 1 ? `${laneCount} Tracks` : 'MP3 Track';
+  // Multi-Language Audio Tracks (one labeled lane per language, drag vertically to move clips between languages)
+  _bindStudioLanguageToolbar();
+  const langs = (typeof getStudioAudioLanguages === 'function') ? getStudioAudioLanguages() : ['English'];
+  const hdrsWrap = document.getElementById('audio-track-headers-wrap');
+  const lanesWrap = document.getElementById('audio-lanes-wrap');
+  const allAudioClipsAllLangs = getAllClips();
 
-  if (!allAudioClips.length) {
-    const emptyBox = document.createElement('div');
-    const firstW = Math.max(240, (studioState.slides[0]?.durationSec || 5) * pxPerSec);
-    emptyBox.className = 'a-empty-tile';
-    emptyBox.style.width = `${firstW}px`;
-    emptyBox.textContent = '+ Add audio file or drop .mp3';
-    emptyBox.title = 'Click to add audio or drop an MP3 anywhere on the timeline';
-    emptyBox.onclick = () => document.getElementById('mp3-picker').click();
-    aLane.appendChild(emptyBox);
+  if (hdrsWrap && lanesWrap) {
+    hdrsWrap.innerHTML = '';
+    lanesWrap.innerHTML = '';
   }
-  allAudioClips.forEach(clip => {
-    const el = document.createElement('div');
-    const laneIdx = clipLanes.get(clip.audioKey) || 0;
-    const isPending = !!clip._pending;
-    el.className = 'a-clip' + (isAudioSelected(clip.audioKey) ? ' selected' : '') + (isPending ? ' is-pending' : '');
-    el.dataset.audioKey = clip.audioKey;
-    el.style.left = (clip.startSec * pxPerSec) + 'px';
-    el.style.top = (7 + laneIdx * 48) + 'px';
-    el.style.width = Math.max(44, clip.durationSec * pxPerSec) + 'px';
-    el.innerHTML = isPending ? `
+
+  langs.forEach((langName, langIdx) => {
+    const langCode = langName;
+    const langLabel = langName;
+    const isHidden = langs.length > 1 && hiddenStudioAudioLangs.has(langCode);
+    const isPrimary = langIdx === 0;
+    const aLane = document.createElement('div');
+    aLane.className = 'track-lane audio-lane' + (isHidden ? ' is-lang-hidden' : '');
+    aLane.dataset.lang = langCode;
+    if (isPrimary) aLane.id = 'audio-lane';
+
+    const hdrEl = document.createElement('div');
+    hdrEl.className = 'track-label lang-track-header' + (getActiveStudioAudioLang() === langCode ? ' is-active-lang' : '') + (isHidden ? ' is-lang-hidden' : '');
+    hdrEl.dataset.lang = langCode;
+    if (isPrimary) hdrEl.id = 'audio-track-header';
+    hdrEl.style.cssText = 'display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:6px; padding:10px 10px;';
+
+    const allAudioClips = allAudioClipsAllLangs
+      .filter(c => (typeof getCueLang === 'function' ? getCueLang(c) : 'English') === langCode)
+      .slice()
+      .sort((a, b) => {
+        const la = audioLaneMemory.has(a.audioKey) ? audioLaneMemory.get(a.audioKey) : Number.MAX_SAFE_INTEGER;
+        const lb = audioLaneMemory.has(b.audioKey) ? audioLaneMemory.get(b.audioKey) : Number.MAX_SAFE_INTEGER;
+        return (la - lb) || (a.startSec - b.startSec) || a.audioKey.localeCompare(b.audioKey);
+      });
+    const laneIntervals = [];
+    const clipLanes = new Map();
+    const fitsInLane = (intervals, start, end) => !intervals.some(iv => start < iv.end - 0.01 && end > iv.start + 0.01);
+    allAudioClips.forEach(c => {
+      const cStart = Number(c.startSec) || 0;
+      const cEnd = cStart + Math.max(0.2, Number(c.durationSec) || 5.0);
+      let laneIdx = laneIntervals.findIndex(intervals => fitsInLane(intervals, cStart, cEnd));
+      if (laneIdx === -1) {
+        laneIdx = laneIntervals.length;
+        laneIntervals.push([{ start: cStart, end: cEnd }]);
+      } else {
+        laneIntervals[laneIdx].push({ start: cStart, end: cEnd });
+      }
+      clipLanes.set(c.audioKey, laneIdx);
+      audioLaneMemory.set(c.audioKey, laneIdx);
+    });
+    const laneCount = Math.max(1, laneIntervals.length);
+    const aLaneHeight = isHidden ? 30 : Math.max(56, laneCount * 48 + 14);
+    aLane.style.height = aLaneHeight + 'px';
+    hdrEl.style.height = aLaneHeight + 'px';
+    if (isHidden) {
+      hdrEl.style.padding = '5px 10px';
+      hdrEl.style.justifyContent = 'center';
+    }
+
+    const eyeSvg = isHidden
+      ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+    hdrEl.innerHTML = isHidden ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
+        <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">A${langIdx + 1} · ${escapeHtml(langLabel)} (hidden)</span>
+        <button type="button" class="lang-icon-btn" data-toggle-hide-lang="${escapeHtml(langCode)}" title="Show ${escapeHtml(langLabel)} track">${eyeSvg}</button>
+      </div>
+    ` : `
+      <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
+        <div style="min-width:0;cursor:pointer;" class="lang-hdr-activate" title="Click to preview this language">
+          <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">A${langIdx + 1} · ${escapeHtml(langLabel)}</strong>
+          <span ${isPrimary ? 'id="audio-track-sub"' : ''}>${allAudioClips.length ? `${allAudioClips.length} clip${allAudioClips.length > 1 ? 's' : ''}` : 'Empty'}</span>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:2px;flex-shrink:0;">
+          ${langs.length > 1 ? `<button type="button" class="lang-icon-btn" data-toggle-hide-lang="${escapeHtml(langCode)}" title="Hide ${escapeHtml(langLabel)} track while editing">${eyeSvg}</button>` : ''}
+          ${langs.length > 1 ? `<button type="button" class="lang-del-btn" data-del-lang="${escapeHtml(langCode)}" title="Remove ${escapeHtml(langLabel)} track">&times;</button>` : ''}
+        </div>
+      </div>
+      <button class="btn btn-sm"${isPrimary ? ' id="btn-add-mp3"' : ''} data-add-lang="${escapeHtml(langCode)}" title="Add MP3 to ${escapeHtml(langLabel)} track at playhead"
+        style="padding:2px 8px; font-size:10px; border-color:var(--audio-border); color:var(--audio-text);">+ Add</button>
+    `;
+    const activateEl = hdrEl.querySelector('.lang-hdr-activate');
+    if (activateEl) {
+      activateEl.onclick = () => {
+        activeStudioAudioLang = langCode;
+        if (typeof stopPreviewAudio === 'function') stopPreviewAudio();
+        showToast(`Previewing ${langLabel} audio`);
+        renderTimeline();
+      };
+    }
+    const toggleHideBtn = hdrEl.querySelector('[data-toggle-hide-lang]');
+    if (toggleHideBtn) {
+      toggleHideBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (hiddenStudioAudioLangs.has(langCode)) {
+          hiddenStudioAudioLangs.delete(langCode);
+        } else {
+          hiddenStudioAudioLangs.add(langCode);
+        }
+        saveHiddenStudioAudioLangs();
+        renderTimeline();
+      };
+    }
+    const addLangBtn = hdrEl.querySelector('[data-add-lang]');
+    if (addLangBtn) {
+      addLangBtn.onclick = () => {
+        pendingUploadLang = langCode;
+        const picker = document.getElementById('mp3-picker');
+        if (picker) picker.click();
+      };
+    }
+    const delLangBtn = hdrEl.querySelector('[data-del-lang]');
+    if (delLangBtn) {
+      delLangBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        _openRemoveLanguageModal(langCode);
+      };
+    }
+
+    if (hdrsWrap && lanesWrap) {
+      hdrsWrap.appendChild(hdrEl);
+      lanesWrap.appendChild(aLane);
+    }
+
+    if (isHidden) {
+      aLane.innerHTML = `<div class="lang-hidden-strip" title="Hidden while editing — click the eye icon or Show All to expand">${escapeHtml(langLabel)} track hidden (${allAudioClips.length} clip${allAudioClips.length !== 1 ? 's' : ''})</div>`;
+      return;
+    }
+
+    if (!allAudioClips.length) {
+      const emptyBox = document.createElement('div');
+      const firstW = Math.max(240, (studioState.slides[0]?.durationSec || 5) * pxPerSec);
+      emptyBox.className = 'a-empty-tile';
+      emptyBox.style.width = `${firstW}px`;
+      emptyBox.textContent = `+ Add ${langLabel} audio or drop .mp3`;
+      emptyBox.title = `Click to add ${langLabel} audio or drag a clip here`;
+      emptyBox.onclick = () => {
+        pendingUploadLang = langCode;
+        document.getElementById('mp3-picker').click();
+      };
+      aLane.appendChild(emptyBox);
+    }
+    allAudioClips.forEach(clip => {
+      const el = document.createElement('div');
+      const laneIdx = clipLanes.get(clip.audioKey) || 0;
+      const isPending = !!clip._pending;
+      el.className = 'a-clip' + (isAudioSelected(clip.audioKey) ? ' selected' : '') + (isPending ? ' is-pending' : '');
+      el.dataset.audioKey = clip.audioKey;
+      el.style.left = (clip.startSec * pxPerSec) + 'px';
+      el.style.top = (7 + laneIdx * 48) + 'px';
+      el.style.width = Math.max(44, clip.durationSec * pxPerSec) + 'px';
+      el.innerHTML = isPending ? `
       <div class="a-clip-title"><span class="a-clip-spinner"></span>${escapeHtml(clip.label || 'Audio')}</div>
       <div class="a-clip-meta">Loading audio…</div>
     ` : `
@@ -1431,339 +1591,379 @@ function renderTimeline() {
       <div class="a-clip-meta">${_fmtAudioSlideSpan(clip.startSec, clip.durationSec, clip.slideIndex, false, clip.endSlide)} · ${clip.durationSec.toFixed(1)}s</div>
       <div class="a-clip-resize" title="Drag right edge to crop end"></div>
     `;
-    if (isPending) {
-      aLane.appendChild(el);
-      return;
-    }
-    const waveCanvas = el.querySelector('.a-clip-wave');
-    ensureWaveform(clip.audioKey, waveCanvas, Number(clip.trimStartSec) || 0, Number(clip.durationSec) || 5.0, false);
-    el.oncontextmenu = (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      selectedAudioKey = clip.audioKey;
-      aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
-      renderInspector();
-      const menu = document.getElementById('audio-ctx-menu');
-      menu.style.left = ev.clientX + 'px';
-      menu.style.top = ev.clientY + 'px';
-      menu.style.display = 'block';
-      document.getElementById('ctx-del-audio').onclick = () => {
-        menu.style.display = 'none';
-        deleteAudioClip(clip.audioKey);
-      };
-    };
-
-    const aResizeLeft = el.querySelector('.a-clip-resize-left');
-    aResizeLeft.onmousedown = (ev) => {
-      ev.stopPropagation();
-      ev.preventDefault();
-      selectedAudioKey = clip.audioKey;
-      aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
-      renderInspector();
-      const startX = ev.clientX;
-      const origStart = clip.startSec;
-      const origDur = Number(clip.durationSec) || 5.0;
-      const origTrim = Number(clip.trimStartSec) || 0.0;
-      let newStart = origStart;
-      let newDur = origDur;
-      let newTrim = origTrim;
-      const onMove = (me) => {
-        const dxSec = (me.clientX - startX) / pxPerSec;
-        const minTrim = 0;
-        const maxTrim = origTrim + origDur - 0.2;
-        newTrim = Math.max(minTrim, Math.min(maxTrim, Math.round((origTrim + dxSec) * 10) / 10));
-        let rawStart = Math.max(0, origStart + dxSec);
-        const snapT = me.altKey ? null : findBestSnap(rawStart, getSnapTargets(clip.audioKey));
-        if (snapT !== null) {
-          rawStart = snapT;
-          showSnapGuide(snapT);
-        } else {
-          hideSnapGuide();
-        }
-        const snappedDelta = rawStart - origStart;
-        newTrim = Math.max(minTrim, Math.min(maxTrim, Math.round((origTrim + snappedDelta) * 100) / 100));
-        const actualDelta = newTrim - origTrim;
-        newStart = Math.max(0, Math.round((origStart + actualDelta) * 10) / 10);
-        newDur = Math.max(0.2, Math.round((origDur - actualDelta) * 10) / 10);
-        newStart = Math.max(0, Math.round((origStart + actualDelta) * 100) / 100);
-        newDur = Math.max(0.2, Math.round((origDur - actualDelta) * 100) / 100);
-        el.style.left = (newStart * pxPerSec) + 'px';
-        el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
-        el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(newStart, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s (in ${newTrim.toFixed(1)}s)`;
-        drawClipWaveform(waveCanvas, clip.audioKey, newTrim, newDur, false);
-      };
-      const onUp = async () => {
-        hideSnapGuide();
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        if (newTrim === origTrim && newDur === origDur) return;
-        const loc = timeToSlideOffset(newStart);
-        const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
-        const stepBaseSec = times[loc.stepIndex] || 0;
-        const delayAfterStepMs = Math.max(0, Math.round((loc.offsetSec - stepBaseSec) * 1000));
-        let movedCue = null;
-        studioState.slides.forEach(s => {
-          const idx = (s.audioCues || []).findIndex(c => c.audioKey === clip.audioKey);
-          if (idx >= 0) movedCue = s.audioCues.splice(idx, 1)[0];
-        });
-        if (movedCue) {
-          movedCue.step = loc.stepIndex;
-          movedCue.delayMs = delayAfterStepMs;
-          movedCue.trimStartSec = newTrim;
-          movedCue.durationSec = newDur;
-          studioState.slides[loc.slideIndex].audioCues.push(movedCue);
-        }
-        renderAll();
-        const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            slideIndex: loc.slideIndex,
-            stepIndex: loc.stepIndex,
-            delayMs: delayAfterStepMs,
-            trimStartSec: newTrim,
-            durationSec: newDur,
-          }),
-        });
-        if (r.ok) showToast(`Cropped start to ${newTrim.toFixed(1)} s(${newDur.toFixed(1)}s)`);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    };
-
-    const aResize = el.querySelector('.a-clip-resize');
-    aResize.onmousedown = (ev) => {
-      ev.stopPropagation();
-      ev.preventDefault();
-      selectedAudioKey = clip.audioKey;
-      aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
-      renderInspector();
-      const startX = ev.clientX;
-      const origDur = Number(clip.durationSec) || 5.0;
-      const trimIn = Number(clip.trimStartSec) || 0;
-      const wf = waveformCache[clip.audioKey];
-      const maxDur = (wf && wf.duration) ? Math.max(0.2, Math.round((wf.duration - trimIn) * 100) / 100) : Infinity;
-      let newDur = origDur;
-      const onMove = (me) => {
-        const dx = me.clientX - startX;
-        let rawDur = Math.min(maxDur, Math.max(0.2, origDur + dx / pxPerSec));
-        const rawEnd = clip.startSec + rawDur;
-        const snapT = me.altKey ? null : findBestSnap(rawEnd, getSnapTargets(clip.audioKey));
-        if (snapT !== null && snapT >= clip.startSec + 0.2 && (snapT - clip.startSec) <= maxDur) {
-          newDur = Math.round((snapT - clip.startSec) * 100) / 100;
-          showSnapGuide(snapT);
-        } else {
-          newDur = Math.min(maxDur, Math.round(rawDur * 10) / 10);
-          hideSnapGuide();
-        }
-        el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
-        el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(clip.startSec, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s`;
-        drawClipWaveform(waveCanvas, clip.audioKey, Number(clip.trimStartSec) || 0, newDur, false);
-      };
-      const onUp = async () => {
-        hideSnapGuide();
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        if (newDur === origDur) return;
-        const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
-        if (cObj) cObj.durationSec = newDur;
-        renderAll();
-        const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ durationSec: newDur }),
-        });
-        if (r.ok) {
-          showToast(`Cropped audio to ${newDur.toFixed(1)} s`);
-        } else {
-          renderTimeline();
-        }
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    };
-
-    el.onclick = (ev) => { ev.stopPropagation(); };
-    el.onmousedown = (ev) => {
-      if (ev.target.classList.contains('a-clip-resize') || ev.target.classList.contains('a-clip-resize-left')) return;
-      ev.stopPropagation();
-      ev.preventDefault();
-      if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
-        if (selectedAudioKeys.has(clip.audioKey)) {
-          selectedAudioKeys.delete(clip.audioKey);
-          if (selectedAudioKey === clip.audioKey) {
-            selectedAudioKey = selectedAudioKeys.size ? Array.from(selectedAudioKeys)[0] : null;
-          }
-        } else {
-          selectedAudioKeys.add(clip.audioKey);
-          selectedAudioKey = clip.audioKey;
-        }
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
-        renderInspector();
+      if (isPending) {
+        aLane.appendChild(el);
         return;
       }
-      if (!isAudioSelected(clip.audioKey)) {
-        selectSingleAudio(clip.audioKey);
-      } else {
+      const waveCanvas = el.querySelector('.a-clip-wave');
+      ensureWaveform(clip.audioKey, waveCanvas, Number(clip.trimStartSec) || 0, Number(clip.durationSec) || 5.0, false);
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
         selectedAudioKey = clip.audioKey;
-      }
-      aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
-      renderInspector();
+        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        renderInspector();
+        const menu = document.getElementById('audio-ctx-menu');
+        menu.style.left = ev.clientX + 'px';
+        menu.style.top = ev.clientY + 'px';
+        menu.style.display = 'block';
+        document.getElementById('ctx-del-audio').onclick = () => {
+          menu.style.display = 'none';
+          deleteAudioClip(clip.audioKey);
+        };
+      };
 
-      const startX = ev.clientX;
-      const origStartSec = clip.startSec;
-      const dragGroup = (selectedAudioKeys.size > 1 && isAudioSelected(clip.audioKey))
-        ? allAudioClips.filter(c => selectedAudioKeys.has(c.audioKey) && !c._pending).map(c => ({
-            clip: c,
-            origStart: c.startSec,
-            el: aLane.querySelector(`.a-clip[data-audio-key="${CSS.escape(c.audioKey)}"]`),
-            newStart: c.startSec,
-          }))
-        : [{ clip, origStart: origStartSec, el, newStart: origStartSec }];
-      let newStart = origStartSec;
-      let moved = false;
-
-      const onMove = (me) => {
-        const dx = me.clientX - startX;
-        if (Math.abs(dx) > 3) moved = true;
-        newStart = Math.max(0, Math.round((origStartSec + dx / pxPerSec) * 10) / 10);
-        if (Math.abs(newStart - playheadSec) < 0.15) newStart = Math.round(playheadSec * 10) / 10;
-        const clipDur = Number(clip.durationSec) || 5.0;
-        let rawStart = Math.max(0, origStartSec + dx / pxPerSec);
-        if (!me.altKey) {
-          const targets = getSnapTargets(clip.audioKey);
-          const snapLeft = findBestSnap(rawStart, targets);
-          const snapRight = findBestSnap(rawStart + clipDur, targets);
-          const leftDist = snapLeft !== null ? Math.abs(rawStart - snapLeft) : Infinity;
-          const rightDist = snapRight !== null ? Math.abs((rawStart + clipDur) - snapRight) : Infinity;
-          if (leftDist <= rightDist && snapLeft !== null) {
-            rawStart = snapLeft;
-            showSnapGuide(snapLeft);
-          } else if (snapRight !== null && snapRight >= clipDur) {
-            rawStart = snapRight - clipDur;
-            showSnapGuide(snapRight);
+      const aResizeLeft = el.querySelector('.a-clip-resize-left');
+      aResizeLeft.onmousedown = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        selectedAudioKey = clip.audioKey;
+        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        renderInspector();
+        const startX = ev.clientX;
+        const origStart = clip.startSec;
+        const origDur = Number(clip.durationSec) || 5.0;
+        const origTrim = Number(clip.trimStartSec) || 0.0;
+        let newStart = origStart;
+        let newDur = origDur;
+        let newTrim = origTrim;
+        const onMove = (me) => {
+          const dxSec = (me.clientX - startX) / pxPerSec;
+          const minTrim = 0;
+          const maxTrim = origTrim + origDur - 0.2;
+          newTrim = Math.max(minTrim, Math.min(maxTrim, Math.round((origTrim + dxSec) * 10) / 10));
+          let rawStart = Math.max(0, origStart + dxSec);
+          const snapT = me.altKey ? null : findBestSnap(rawStart, getSnapTargets(clip.audioKey));
+          if (snapT !== null) {
+            rawStart = snapT;
+            showSnapGuide(snapT);
           } else {
             hideSnapGuide();
           }
-        } else {
+          const snappedDelta = rawStart - origStart;
+          newTrim = Math.max(minTrim, Math.min(maxTrim, Math.round((origTrim + snappedDelta) * 100) / 100));
+          const actualDelta = newTrim - origTrim;
+          newStart = Math.max(0, Math.round((origStart + actualDelta) * 10) / 10);
+          newDur = Math.max(0.2, Math.round((origDur - actualDelta) * 10) / 10);
+          newStart = Math.max(0, Math.round((origStart + actualDelta) * 100) / 100);
+          newDur = Math.max(0.2, Math.round((origDur - actualDelta) * 100) / 100);
+          el.style.left = (newStart * pxPerSec) + 'px';
+          el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
+          el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(newStart, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s (in ${newTrim.toFixed(1)}s)`;
+          drawClipWaveform(waveCanvas, clip.audioKey, newTrim, newDur, false);
+        };
+        const onUp = async () => {
           hideSnapGuide();
-        }
-        newStart = Math.max(0, Math.round(rawStart * 100) / 100);
-        const deltaSec = newStart - origStartSec;
-        dragGroup.forEach(item => {
-          item.newStart = Math.max(0, Math.round((item.origStart + deltaSec) * 100) / 100);
-          if (item.el) {
-            item.el.style.left = (item.newStart * pxPerSec) + 'px';
-            const loc = timeToSlideOffset(item.newStart);
-            const dur = Number(item.clip.durationSec) || 5.0;
-            item.el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(item.newStart, dur, loc.slideIndex, false, item.clip.endSlide)} · ${dur.toFixed(1)}s`;
-          }
-        });
-      };
-
-      const onUp = async () => {
-        hideSnapGuide();
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        if (!moved) return;
-        const patches = [];
-        dragGroup.forEach(item => {
-          const loc = timeToSlideOffset(item.newStart);
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          if (newTrim === origTrim && newDur === origDur) return;
+          const loc = timeToSlideOffset(newStart);
           const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
           const stepBaseSec = times[loc.stepIndex] || 0;
           const delayAfterStepMs = Math.max(0, Math.round((loc.offsetSec - stepBaseSec) * 1000));
           let movedCue = null;
           studioState.slides.forEach(s => {
-            const idx = (s.audioCues || []).findIndex(c => c.audioKey === item.clip.audioKey);
+            const idx = (s.audioCues || []).findIndex(c => c.audioKey === clip.audioKey);
             if (idx >= 0) movedCue = s.audioCues.splice(idx, 1)[0];
           });
           if (movedCue) {
             movedCue.step = loc.stepIndex;
             movedCue.delayMs = delayAfterStepMs;
+            movedCue.trimStartSec = newTrim;
+            movedCue.durationSec = newDur;
             studioState.slides[loc.slideIndex].audioCues.push(movedCue);
           }
-          patches.push(fetch(`/api/studio/audio/${encodeURIComponent(item.clip.audioKey)}`, {
+          renderAll();
+          const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               slideIndex: loc.slideIndex,
               stepIndex: loc.stepIndex,
               delayMs: delayAfterStepMs,
+              trimStartSec: newTrim,
+              durationSec: newDur,
             }),
-          }));
+          });
+          if (r.ok) showToast(`Cropped start to ${newTrim.toFixed(1)} s(${newDur.toFixed(1)}s)`);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      };
+
+      const aResize = el.querySelector('.a-clip-resize');
+      aResize.onmousedown = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        selectedAudioKey = clip.audioKey;
+        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        renderInspector();
+        const startX = ev.clientX;
+        const origDur = Number(clip.durationSec) || 5.0;
+        const trimIn = Number(clip.trimStartSec) || 0;
+        const wf = waveformCache[clip.audioKey];
+        const maxDur = (wf && wf.duration) ? Math.max(0.2, Math.round((wf.duration - trimIn) * 100) / 100) : Infinity;
+        let newDur = origDur;
+        const onMove = (me) => {
+          const dx = me.clientX - startX;
+          let rawDur = Math.min(maxDur, Math.max(0.2, origDur + dx / pxPerSec));
+          const rawEnd = clip.startSec + rawDur;
+          const snapT = me.altKey ? null : findBestSnap(rawEnd, getSnapTargets(clip.audioKey));
+          if (snapT !== null && snapT >= clip.startSec + 0.2 && (snapT - clip.startSec) <= maxDur) {
+            newDur = Math.round((snapT - clip.startSec) * 100) / 100;
+            showSnapGuide(snapT);
+          } else {
+            newDur = Math.min(maxDur, Math.round(rawDur * 10) / 10);
+            hideSnapGuide();
+          }
+          el.style.width = Math.max(20, newDur * pxPerSec) + 'px';
+          el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(clip.startSec, newDur, clip.slideIndex, false, clip.endSlide)} · ${newDur.toFixed(1)}s`;
+          drawClipWaveform(waveCanvas, clip.audioKey, Number(clip.trimStartSec) || 0, newDur, false);
+        };
+        const onUp = async () => {
+          hideSnapGuide();
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          if (newDur === origDur) return;
+          const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
+          if (cObj) cObj.durationSec = newDur;
+          renderAll();
+          const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ durationSec: newDur }),
+          });
+          if (r.ok) {
+            showToast(`Cropped audio to ${newDur.toFixed(1)} s`);
+          } else {
+            renderTimeline();
+          }
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      };
+
+      el.onclick = (ev) => { ev.stopPropagation(); };
+      el.onmousedown = (ev) => {
+        if (ev.target.classList.contains('a-clip-resize') || ev.target.classList.contains('a-clip-resize-left')) return;
+        ev.stopPropagation();
+        ev.preventDefault();
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+          if (selectedAudioKeys.has(clip.audioKey)) {
+            selectedAudioKeys.delete(clip.audioKey);
+            if (selectedAudioKey === clip.audioKey) {
+              selectedAudioKey = selectedAudioKeys.size ? Array.from(selectedAudioKeys)[0] : null;
+            }
+          } else {
+            selectedAudioKeys.add(clip.audioKey);
+            selectedAudioKey = clip.audioKey;
+          }
+          aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+          renderInspector();
+          return;
+        }
+        if (!isAudioSelected(clip.audioKey)) {
+          selectSingleAudio(clip.audioKey);
+        } else {
+          selectedAudioKey = clip.audioKey;
+        }
+        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+        renderInspector();
+
+        const startX = ev.clientX;
+        const origStartSec = clip.startSec;
+        const dragGroup = (selectedAudioKeys.size > 1 && isAudioSelected(clip.audioKey))
+          ? allAudioClips.filter(c => selectedAudioKeys.has(c.audioKey) && !c._pending).map(c => ({
+            clip: c,
+            origStart: c.startSec,
+            el: aLane.querySelector(`.a-clip[data-audio-key="${CSS.escape(c.audioKey)}"]`),
+            newStart: c.startSec,
+          }))
+          : [{ clip, origStart: origStartSec, el, newStart: origStartSec }];
+        let newStart = origStartSec;
+        let moved = false;
+        let hoveredLang = langCode;
+
+        const onMove = (me) => {
+          const dx = me.clientX - startX;
+          if (Math.abs(dx) > 3) moved = true;
+          // Detect if user dragged clip vertically onto a different language lane
+          hoveredLang = langCode;
+          document.querySelectorAll('#audio-lanes-wrap .audio-lane').forEach(ln => {
+            const lr = ln.getBoundingClientRect();
+            const hit = me.clientY >= lr.top && me.clientY <= lr.bottom;
+            ln.classList.toggle('is-lang-drop-target', hit && ln.dataset.lang !== langCode);
+            if (hit && ln.dataset.lang) {
+              hoveredLang = ln.dataset.lang;
+              if (hoveredLang !== langCode) moved = true;
+            }
+          });
+          newStart = Math.max(0, Math.round((origStartSec + dx / pxPerSec) * 10) / 10);
+          if (Math.abs(newStart - playheadSec) < 0.15) newStart = Math.round(playheadSec * 10) / 10;
+          const clipDur = Number(clip.durationSec) || 5.0;
+          let rawStart = Math.max(0, origStartSec + dx / pxPerSec);
+          if (!me.altKey) {
+            const targets = getSnapTargets(clip.audioKey);
+            const snapLeft = findBestSnap(rawStart, targets);
+            const snapRight = findBestSnap(rawStart + clipDur, targets);
+            const leftDist = snapLeft !== null ? Math.abs(rawStart - snapLeft) : Infinity;
+            const rightDist = snapRight !== null ? Math.abs((rawStart + clipDur) - snapRight) : Infinity;
+            if (leftDist <= rightDist && snapLeft !== null) {
+              rawStart = snapLeft;
+              showSnapGuide(snapLeft);
+            } else if (snapRight !== null && snapRight >= clipDur) {
+              rawStart = snapRight - clipDur;
+              showSnapGuide(snapRight);
+            } else {
+              hideSnapGuide();
+            }
+          } else {
+            hideSnapGuide();
+          }
+          newStart = Math.max(0, Math.round(rawStart * 100) / 100);
+          const deltaSec = newStart - origStartSec;
+          dragGroup.forEach(item => {
+            item.newStart = Math.max(0, Math.round((item.origStart + deltaSec) * 100) / 100);
+            if (item.el) {
+              item.el.style.left = (item.newStart * pxPerSec) + 'px';
+              const loc = timeToSlideOffset(item.newStart);
+              const dur = Number(item.clip.durationSec) || 5.0;
+              item.el.querySelector('.a-clip-meta').textContent = `${_fmtAudioSlideSpan(item.newStart, dur, loc.slideIndex, false, item.clip.endSlide)} · ${dur.toFixed(1)}s`;
+            }
+          });
+        };
+
+        const onUp = async () => {
+          hideSnapGuide();
+          document.querySelectorAll('#audio-lanes-wrap .audio-lane.is-lang-drop-target').forEach(ln => ln.classList.remove('is-lang-drop-target'));
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          if (!moved) return;
+          const langChanged = hoveredLang && hoveredLang !== langCode;
+          const patches = [];
+          dragGroup.forEach(item => {
+            const loc = timeToSlideOffset(item.newStart);
+            const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
+            const stepBaseSec = times[loc.stepIndex] || 0;
+            const delayAfterStepMs = Math.max(0, Math.round((loc.offsetSec - stepBaseSec) * 1000));
+            let movedCue = null;
+            studioState.slides.forEach(s => {
+              const idx = (s.audioCues || []).findIndex(c => c.audioKey === item.clip.audioKey);
+              if (idx >= 0) movedCue = s.audioCues.splice(idx, 1)[0];
+            });
+            if (movedCue) {
+              movedCue.step = loc.stepIndex;
+              movedCue.delayMs = delayAfterStepMs;
+              if (langChanged) movedCue.lang = hoveredLang;
+              studioState.slides[loc.slideIndex].audioCues.push(movedCue);
+            }
+            const bodyPatch = {
+              slideIndex: loc.slideIndex,
+              stepIndex: loc.stepIndex,
+              delayMs: delayAfterStepMs,
+            };
+            if (langChanged) bodyPatch.lang = hoveredLang;
+            patches.push(fetch(`/api/studio/audio/${encodeURIComponent(item.clip.audioKey)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bodyPatch),
+            }));
+          });
+          renderAll();
+          await Promise.all(patches);
+          if (langChanged) showToast(`Moved to ${getLangLabel(hoveredLang)} track`);
+        };
+
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      };
+
+      aLane.appendChild(el);
+    });
+
+    // Marquee / rubber-band drag selection on empty space in audio lane
+    aLane.onmousedown = (ev) => {
+      if (ev.button !== 0 || ev.target !== aLane) return;
+      ev.preventDefault();
+      const laneRect = aLane.getBoundingClientRect();
+      const startX = ev.clientX - laneRect.left;
+      const startY = ev.clientY - laneRect.top;
+      const additive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+      const baseSelection = additive ? new Set(selectedAudioKeys) : new Set();
+      let boxEl = null;
+      let dragged = false;
+
+      const onMove = (me) => {
+        const curX = Math.max(0, Math.min(laneRect.width, me.clientX - laneRect.left));
+        const curY = Math.max(0, Math.min(laneRect.height, me.clientY - laneRect.top));
+        if (!dragged && (Math.abs(curX - startX) > 4 || Math.abs(curY - startY) > 4)) {
+          dragged = true;
+          boxEl = document.createElement('div');
+          boxEl.className = 'a-marquee-box';
+          aLane.appendChild(boxEl);
+        }
+        if (!dragged || !boxEl) return;
+        const x1 = Math.min(startX, curX);
+        const y1 = Math.min(startY, curY);
+        const x2 = Math.max(startX, curX);
+        const y2 = Math.max(startY, curY);
+        boxEl.style.left = x1 + 'px';
+        boxEl.style.top = y1 + 'px';
+        boxEl.style.width = (x2 - x1) + 'px';
+        boxEl.style.height = (y2 - y1) + 'px';
+
+        const nextSel = new Set(baseSelection);
+        aLane.querySelectorAll('.a-clip:not(.is-pending)').forEach(clipEl => {
+          const cx1 = parseFloat(clipEl.style.left) || 0;
+          const cy1 = parseFloat(clipEl.style.top) || 0;
+          const cx2 = cx1 + (clipEl.offsetWidth || parseFloat(clipEl.style.width) || 0);
+          const cy2 = cy1 + (clipEl.offsetHeight || 42);
+          const overlaps = x1 < cx2 && x2 > cx1 && y1 < cy2 && y2 > cy1;
+          if (overlaps && clipEl.dataset.audioKey) nextSel.add(clipEl.dataset.audioKey);
         });
-        renderAll();
-        await Promise.all(patches);
+        selectedAudioKeys = nextSel;
+        selectedAudioKey = nextSel.size ? Array.from(nextSel)[0] : null;
+        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+      };
+
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (boxEl && boxEl.parentNode) boxEl.parentNode.removeChild(boxEl);
+        if (!dragged && !additive) {
+          clearAudioSelection();
+          aLane.querySelectorAll('.a-clip').forEach(n => n.classList.remove('selected'));
+        }
+        renderInspector();
       };
 
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
     };
-
-    aLane.appendChild(el);
-  });
-
-  // Marquee / rubber-band drag selection on empty space in audio lane
-  aLane.onmousedown = (ev) => {
-    if (ev.button !== 0 || ev.target !== aLane) return;
-    ev.preventDefault();
-    const laneRect = aLane.getBoundingClientRect();
-    const startX = ev.clientX - laneRect.left;
-    const startY = ev.clientY - laneRect.top;
-    const additive = ev.ctrlKey || ev.metaKey || ev.shiftKey;
-    const baseSelection = additive ? new Set(selectedAudioKeys) : new Set();
-    let boxEl = null;
-    let dragged = false;
-
-    const onMove = (me) => {
-      const curX = Math.max(0, Math.min(laneRect.width, me.clientX - laneRect.left));
-      const curY = Math.max(0, Math.min(laneRect.height, me.clientY - laneRect.top));
-      if (!dragged && (Math.abs(curX - startX) > 4 || Math.abs(curY - startY) > 4)) {
-        dragged = true;
-        boxEl = document.createElement('div');
-        boxEl.className = 'a-marquee-box';
-        aLane.appendChild(boxEl);
-      }
-      if (!dragged || !boxEl) return;
-      const x1 = Math.min(startX, curX);
-      const y1 = Math.min(startY, curY);
-      const x2 = Math.max(startX, curX);
-      const y2 = Math.max(startY, curY);
-      boxEl.style.left = x1 + 'px';
-      boxEl.style.top = y1 + 'px';
-      boxEl.style.width = (x2 - x1) + 'px';
-      boxEl.style.height = (y2 - y1) + 'px';
-
-      const nextSel = new Set(baseSelection);
-      aLane.querySelectorAll('.a-clip:not(.is-pending)').forEach(clipEl => {
-        const cx1 = parseFloat(clipEl.style.left) || 0;
-        const cy1 = parseFloat(clipEl.style.top) || 0;
-        const cx2 = cx1 + (clipEl.offsetWidth || parseFloat(clipEl.style.width) || 0);
-        const cy2 = cy1 + (clipEl.offsetHeight || 42);
-        const overlaps = x1 < cx2 && x2 > cx1 && y1 < cy2 && y2 > cy1;
-        if (overlaps && clipEl.dataset.audioKey) nextSel.add(clipEl.dataset.audioKey);
-      });
-      selectedAudioKeys = nextSel;
-      selectedAudioKey = nextSel.size ? Array.from(nextSel)[0] : null;
-      aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
-    };
-
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      if (boxEl && boxEl.parentNode) boxEl.parentNode.removeChild(boxEl);
-      if (!dragged && !additive) {
-        clearAudioSelection();
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.remove('selected'));
-      }
-      renderInspector();
-    };
-
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
+  }); // end langs.forEach
 
   updatePlayheadUI(false);
+  _syncTimelineHeaderScroll();
+}
+
+let _tlScrollSyncBound = false;
+function _syncTimelineHeaderScroll() {
+  const scrollEl = document.getElementById('timeline-scroll');
+  const hdrsEl = document.querySelector('.track-headers');
+  if (!scrollEl || !hdrsEl) return;
+  hdrsEl.scrollTop = scrollEl.scrollTop;
+  if (_tlScrollSyncBound) return;
+  _tlScrollSyncBound = true;
+  scrollEl.addEventListener('scroll', () => {
+    hdrsEl.scrollTop = scrollEl.scrollTop;
+  }, { passive: true });
+  hdrsEl.addEventListener('wheel', (ev) => {
+    if (Math.abs(ev.deltaY) > 0) {
+      scrollEl.scrollTop += ev.deltaY;
+      hdrsEl.scrollTop = scrollEl.scrollTop;
+      ev.preventDefault();
+    }
+  }, { passive: false });
 }
 
 function updatePlayheadUI(autoScroll = isPlaying) {
@@ -1841,10 +2041,234 @@ rulerEl.onmousedown = (e) => {
 // Clicking outside audio clips & inspector deselects audio and shows the active slide in Inspector
 document.addEventListener('mousedown', (e) => {
   if (!selectedAudioKey && !selectedAudioKeys.size) return;
-  if (e.target && (e.target.closest('.a-clip') || e.target.closest('.inspector') || e.target.closest('#audio-ctx-menu') || e.target.closest('#audio-lane'))) {
+  if (e.target && (e.target.closest('.a-clip') || e.target.closest('.inspector') || e.target.closest('#audio-ctx-menu') || e.target.closest('.audio-lane'))) {
     return;
   }
   clearAudioSelection();
   document.querySelectorAll('.a-clip.selected').forEach(n => n.classList.remove('selected'));
   renderInspector();
 });
+
+const STUDIO_LANG_PRESETS = [
+  'English', 'Hindi', 'Tamil', 'Telugu', 'Malayalam', 'Kannada',
+  'Bengali', 'Marathi', 'Gujarati', 'Punjabi', 'Odia', 'Assamese',
+];
+
+async function _saveStudioAudioLanguages(nextLangs, nextDefault = null) {
+  studioState.playerSettings = studioState.playerSettings || {};
+  studioState.playerSettings.audioLanguages = nextLangs;
+  if (nextDefault) studioState.playerSettings.defaultAudioLang = nextDefault;
+  const r = await fetch('/api/studio/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audioLanguages: nextLangs,
+      defaultAudioLang: studioState.playerSettings.defaultAudioLang || nextLangs[0],
+    }),
+  });
+  if (r.ok) {
+    const d = await r.json();
+    if (d.playerSettings) studioState.playerSettings = d.playerSettings;
+  }
+}
+
+function _openRemoveLanguageModal(langName) {
+  const langs = getStudioAudioLanguages();
+  if (langs.length <= 1) return;
+  const others = langs.filter(l => l !== langName);
+  const affected = getAllClips().filter(c => getCueLang(c) === langName);
+
+  let modal = document.getElementById('studio-remove-lang-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'studio-remove-lang-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,0.68);display:flex;align-items:center;justify-content:center;padding:20px;';
+    document.body.appendChild(modal);
+  }
+
+  const hasClips = affected.length > 0;
+  modal.innerHTML = `
+    <div style="width:400px;max-width:100%;background:var(--bg-panel);border:1px solid var(--border-strong);border-radius:12px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.6);overflow-wrap:anywhere;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px;">
+        <strong style="font-size:14px;color:var(--text-primary);">Remove "${escapeHtml(langName)}" track?</strong>
+        <button type="button" class="btn btn-sm" id="rm-lang-close" style="padding:2px 7px;">&times;</button>
+      </div>
+      ${hasClips ? `
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;margin-bottom:14px;">
+          This track has <strong>${affected.length}</strong> audio clip${affected.length > 1 ? 's' : ''}. Choose whether to move them to another language track or delete them permanently.
+        </div>
+        <label class="prop-field" style="margin-bottom:14px;">
+          <span>Move clips to</span>
+          <select id="rm-lang-target" class="select-dark" style="width:100%;">
+            ${others.map(l => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('')}
+          </select>
+        </label>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="rm-lang-move" style="width:100%;padding:8px 12px;">Move ${affected.length} clip${affected.length > 1 ? 's' : ''} &amp; Remove Track</button>
+          <button type="button" class="btn btn-danger btn-sm" id="rm-lang-delete" style="width:100%;padding:8px 12px;">Delete ${affected.length} clip${affected.length > 1 ? 's' : ''} &amp; Remove Track</button>
+          <button type="button" class="btn btn-sm" id="rm-lang-cancel" style="width:100%;padding:7px 12px;">Cancel</button>
+        </div>
+      ` : `
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;margin-bottom:16px;">
+          This track is currently empty. Removing it will delete the track from this project.
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" id="rm-lang-cancel">Cancel</button>
+          <button type="button" class="btn btn-danger btn-sm" id="rm-lang-delete">Remove Track</button>
+        </div>
+      `}
+    </div>
+  `;
+  modal.style.display = 'flex';
+  const close = () => { modal.style.display = 'none'; };
+  modal.onclick = (ev) => { if (ev.target === modal) close(); };
+  modal.querySelector('#rm-lang-close').onclick = close;
+  modal.querySelector('#rm-lang-cancel').onclick = close;
+
+  const finalizeRemove = async (nextDefaultCandidate) => {
+    hiddenStudioAudioLangs.delete(langName);
+    saveHiddenStudioAudioLangs();
+    const nextLangs = langs.filter(l => l !== langName);
+    const nextDef = getStudioDefaultAudioLang() === langName ? nextDefaultCandidate : getStudioDefaultAudioLang();
+    if (activeStudioAudioLang === langName) activeStudioAudioLang = nextDef;
+    await _saveStudioAudioLanguages(nextLangs, nextDef);
+    close();
+    renderAll();
+  };
+
+  const moveBtn = modal.querySelector('#rm-lang-move');
+  if (moveBtn) {
+    moveBtn.onclick = async () => {
+      const target = modal.querySelector('#rm-lang-target').value || others[0];
+      moveBtn.disabled = true;
+      affected.forEach(mc => {
+        const cObj = (studioState.slides[mc.slideIndex]?.audioCues || []).find(c => c.audioKey === mc.audioKey);
+        if (cObj) cObj.lang = target;
+      });
+      await Promise.all(affected.map(mc => fetch(`/api/studio/audio/${encodeURIComponent(mc.audioKey)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lang: target }),
+      })));
+      await finalizeRemove(target);
+      showToast(`Moved ${affected.length} clip(s) to ${target} and removed ${langName}`);
+    };
+  }
+
+  modal.querySelector('#rm-lang-delete').onclick = async () => {
+    const keys = affected.map(mc => mc.audioKey);
+    if (keys.length) {
+      if (typeof stopPreviewAudio === 'function') stopPreviewAudio();
+      studioState.slides.forEach(s => {
+        if (Array.isArray(s.audioCues)) {
+          s.audioCues = s.audioCues.filter(c => !keys.includes(c.audioKey));
+        }
+      });
+      await Promise.all(keys.map(k => fetch(`/api/studio/audio/${encodeURIComponent(k)}`, { method: 'DELETE' })));
+    }
+    await finalizeRemove(others[0]);
+    showToast(keys.length ? `Deleted ${keys.length} clip(s) and removed ${langName}` : `Removed ${langName} track`);
+  };
+}
+
+function _openAddLanguageModal() {
+  let modal = document.getElementById('studio-add-lang-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'studio-add-lang-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,0.65);display:flex;align-items:center;justify-content:center;padding:20px;';
+    document.body.appendChild(modal);
+  }
+  const existing = new Set(getStudioAudioLanguages().map(l => l.toLowerCase()));
+  const avail = STUDIO_LANG_PRESETS.filter(p => !existing.has(p.toLowerCase()));
+  modal.innerHTML = `
+    <div style="width:360px;max-width:100%;background:var(--bg-panel);border:1px solid var(--border-strong);border-radius:10px;padding:16px;box-shadow:0 18px 40px rgba(0,0,0,0.5);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:13px;color:var(--text-primary);">Add Audio Language Track</strong>
+        <button type="button" class="btn btn-sm" id="lang-modal-close">&times;</button>
+      </div>
+      ${avail.length ? `
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">Quick Add</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+          ${avail.map(p => `<button type="button" class="btn btn-sm" data-pick-lang="${escapeHtml(p)}">+ ${escapeHtml(p)}</button>`).join('')}
+        </div>
+      ` : ''}
+      <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">Or Custom Language</div>
+      <div style="margin-bottom:10px;">
+        <input type="text" id="lang-custom-label" placeholder="e.g. Konkani, Manipuri, Sindhi..." style="width:100%;background:var(--bg-canvas);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:5px;padding:6px 8px;font-size:12px;" />
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="lang-custom-add" style="width:100%;">Add Custom Language</button>
+    </div>
+  `;
+  modal.style.display = 'flex';
+  const close = () => { modal.style.display = 'none'; };
+  modal.onclick = (ev) => { if (ev.target === modal) close(); };
+  modal.querySelector('#lang-modal-close').onclick = close;
+  const doAdd = async (name) => {
+    const cleanName = String(name || '').trim().slice(0, 40);
+    if (!cleanName) return showToast('Enter a language name');
+    const cur = getStudioAudioLanguages().slice();
+    if (cur.some(l => l.toLowerCase() === cleanName.toLowerCase())) {
+      return showToast(`${cleanName} already exists`);
+    }
+    cur.push(cleanName);
+    activeStudioAudioLang = cleanName;
+    await _saveStudioAudioLanguages(cur);
+    close();
+    showToast(`Added ${cleanName} audio track`);
+    renderAll();
+  };
+  modal.querySelectorAll('[data-pick-lang]').forEach(btn => {
+    btn.onclick = () => doAdd(btn.dataset.pickLang);
+  });
+  modal.querySelector('#lang-custom-add').onclick = () => {
+    doAdd(modal.querySelector('#lang-custom-label').value);
+  };
+}
+
+function _bindStudioLanguageToolbar() {
+  const addBtn = document.getElementById('btn-add-lang');
+  const sel = document.getElementById('studio-active-lang');
+  const bar = document.getElementById('studio-lang-bar');
+  const langs = (typeof getStudioAudioLanguages === 'function') ? getStudioAudioLanguages() : [];
+  if (addBtn) addBtn.onclick = _openAddLanguageModal;
+
+  // Show compact "Show all (N hidden)" button when any language track is hidden
+  if (bar) {
+    let showAllBtn = document.getElementById('btn-show-all-langs');
+    const hiddenCount = langs.filter(l => hiddenStudioAudioLangs.has(l)).length;
+    if (langs.length > 1 && hiddenCount > 0) {
+      if (!showAllBtn) {
+        showAllBtn = document.createElement('button');
+        showAllBtn.type = 'button';
+        showAllBtn.id = 'btn-show-all-langs';
+        showAllBtn.className = 'btn btn-sm';
+        showAllBtn.style.cssText = 'padding:2px 8px;font-size:10.5px;border-color:var(--audio-border);color:var(--audio-text);';
+        bar.insertBefore(showAllBtn, addBtn || null);
+      }
+      showAllBtn.textContent = `Show all (${hiddenCount} hidden)`;
+      showAllBtn.onclick = () => {
+        hiddenStudioAudioLangs.clear();
+        saveHiddenStudioAudioLangs();
+        renderTimeline();
+      };
+    } else if (showAllBtn) {
+      showAllBtn.remove();
+    }
+  }
+  if (sel) {
+    if (langs.length > 1) {
+      sel.style.display = 'inline-block';
+      const cur = getActiveStudioAudioLang();
+      sel.innerHTML = langs.map(l => `<option value="${escapeHtml(l)}"${l === cur ? ' selected' : ''}>${escapeHtml(l)}</option>`).join('');
+      sel.onchange = () => {
+        activeStudioAudioLang = sel.value;
+        if (typeof stopPreviewAudio === 'function') stopPreviewAudio();
+        showToast(`Previewing ${getLangLabel(activeStudioAudioLang)} audio`);
+        renderTimeline();
+      };
+    } else {
+      sel.style.display = 'none';
+    }
+  }
+}

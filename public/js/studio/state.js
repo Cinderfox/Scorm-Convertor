@@ -5,6 +5,68 @@ let currentSlide = 0;
 let currentStep = 0;
 let selectedAudioKey = null;
 let selectedAudioKeys = new Set();
+let activeStudioAudioLang = null;
+let pendingUploadLang = null;
+const hiddenStudioAudioLangs = new Set();
+
+function _hiddenLangsStorageKey() {
+  const pid = (studioState && studioState.projectId) ? studioState.projectId : 'default';
+  return `studio_hidden_langs_${pid}`;
+}
+
+function loadHiddenStudioAudioLangs() {
+  hiddenStudioAudioLangs.clear();
+  try {
+    const raw = localStorage.getItem(_hiddenLangsStorageKey());
+    if (!raw) return;
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      const valid = new Set(getStudioAudioLanguages());
+      arr.forEach(l => {
+        if (typeof l === 'string' && valid.has(l)) hiddenStudioAudioLangs.add(l);
+      });
+    }
+  } catch (_) {}
+}
+
+function saveHiddenStudioAudioLangs() {
+  try {
+    localStorage.setItem(_hiddenLangsStorageKey(), JSON.stringify(Array.from(hiddenStudioAudioLangs)));
+  } catch (_) {}
+}
+
+function getStudioAudioLanguages() {
+  const ps = (studioState && studioState.playerSettings) || {};
+  const list = Array.isArray(ps.audioLanguages)
+    ? ps.audioLanguages.map(l => (l && typeof l === 'object') ? String(l.label || l.code || '').trim() : String(l || '').trim()).filter(Boolean)
+    : [];
+  return list.length ? Array.from(new Set(list)) : ['English'];
+}
+
+function getStudioDefaultAudioLang() {
+  const ps = (studioState && studioState.playerSettings) || {};
+  const langs = getStudioAudioLanguages();
+  const def = String(ps.defaultAudioLang || langs[0]).trim();
+  return langs.includes(def) ? def : langs[0];
+}
+
+function getActiveStudioAudioLang() {
+  const langs = getStudioAudioLanguages();
+  if (activeStudioAudioLang && langs.includes(activeStudioAudioLang)) {
+    return activeStudioAudioLang;
+  }
+  activeStudioAudioLang = getStudioDefaultAudioLang();
+  return activeStudioAudioLang;
+}
+
+function getCueLang(cue) {
+  const raw = cue && cue.lang ? String(cue.lang).trim() : '';
+  return raw || getStudioDefaultAudioLang();
+}
+
+function getLangLabel(lang) {
+  return String(lang || getStudioDefaultAudioLang());
+}
 
 function selectSingleAudio(k) {
   selectedAudioKey = k || null;
@@ -239,28 +301,37 @@ function wireHeaderProjectAndPreviewControls() {
   const modal = document.getElementById('learner-preview-modal');
   const frame = document.getElementById('learner-preview-frame');
   const closeBtn = document.getElementById('btn-close-preview');
+  const prevLoading = document.getElementById('learner-preview-loading');
   const closePreviewModal = () => {
     if (!modal || modal.style.display === 'none') return;
     modal.style.display = 'none';
+    if (prevLoading) prevLoading.style.display = 'flex';
     if (frame) frame.src = 'about:blank';
   };
   if (prevBtn && modal && frame && !prevBtn._wired) {
     prevBtn._wired = true;
     prevBtn.onclick = () => {
       if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
-      frame.src = '/preview?t=' + Date.now();
+      if (prevLoading) prevLoading.style.display = 'flex';
       modal.style.display = 'flex';
+      frame.src = '/preview?t=' + Date.now();
     };
     modal.addEventListener('click', (e) => {
       if (e.target === modal) closePreviewModal();
     });
     frame.addEventListener('load', () => {
       try {
+        const href = String(frame.contentWindow?.location?.href || frame.src || '');
+        if (href && href !== 'about:blank') {
+          if (prevLoading) prevLoading.style.display = 'none';
+        }
         frame.contentWindow?.focus?.();
         frame.contentWindow?.document?.addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape') closePreviewModal();
         });
-      } catch (_) {}
+      } catch (_) {
+        if (prevLoading) prevLoading.style.display = 'none';
+      }
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && modal.style.display === 'flex') {
@@ -496,6 +567,7 @@ async function loadState() {
   mountedMonitorSlide = -1;
 
   syncPlayheadToSlideStep();
+  loadHiddenStudioAudioLangs();
   renderAll();
 }
 

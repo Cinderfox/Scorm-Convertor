@@ -597,6 +597,7 @@ select.select-dark {
 }
 
 .studio-switch-card {
+  max-width: 440px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
@@ -604,8 +605,11 @@ select.select-dark {
   display: flex;
   flex-direction: column;
   align-items: center;
+  text-align: center;
   gap: 10px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .studio-switch-spinner {
@@ -1079,8 +1083,7 @@ label.prop-field {
     flex: 1;
     display: flex;
     min-height: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: hidden;
   }
 
   .track-headers {
@@ -1090,6 +1093,8 @@ label.prop-field {
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 14px;
   }
 
   .ruler-corner {
@@ -1132,8 +1137,7 @@ label.prop-field {
 
   .timeline-scroll {
     flex: 1;
-    overflow-x: auto;
-    overflow-y: visible;
+    overflow: auto;
     position: relative;
     background: var(--bg-canvas);
   }
@@ -1610,4 +1614,82 @@ label.prop-field {
 .ppt-media-ctrl.is-media-paused {
   opacity: 0.42 !important;
   filter: grayscale(0.75);
+}
+
+/* Multi-Language Audio Tracks */
+.lang-track-header {
+  border-top: 1px solid var(--border);
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+.lang-track-header.is-active-lang {
+  box-shadow: inset 3px 0 0 var(--audio-border);
+  background: rgba(20, 184, 166, 0.06);
+}
+.lang-hdr-activate:hover strong {
+  color: var(--audio-text);
+}
+.lang-del-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+  flex-shrink: 0;
+}
+.lang-del-btn:hover {
+  color: #fca5a5;
+}
+.audio-lane.is-lang-drop-target {
+  outline: 2px dashed var(--audio-border);
+  outline-offset: -2px;
+  background: rgba(20, 184, 166, 0.11) !important;
+}
+
+.lang-icon-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+}
+.lang-icon-btn:hover {
+  color: var(--audio-text);
+  background: rgba(20, 184, 166, 0.12);
+}
+.lang-track-header.is-lang-hidden {
+  background: rgba(12, 9, 7, 0.55);
+  opacity: 0.72;
+}
+.audio-lane.is-lang-hidden {
+  background: rgba(12, 9, 7, 0.35);
+}
+.lang-hidden-strip {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.transport {
+  position: relative;
+  justify-content: center !important;
+}
+.transport-lang-bar {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
