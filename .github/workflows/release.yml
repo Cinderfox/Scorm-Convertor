@@ -104,6 +104,51 @@ jobs:
           ln -s /Applications dist/dmg_stage/Applications
           hdiutil create -volname "SCORM Studio" -srcfolder dist/dmg_stage -ov -format UDZO "dist/SCORM_Studio_macOS.dmg"
 
+      - name: Smoke-test macOS updater (JXA compile + DMG swap test)
+        run: |
+          set -e
+          mkdir -p /tmp/scorm_updater_test
+          # 1. Verify exact JXA script from app.py compiles with real macOS osacompile
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess
+          src = pathlib.Path("app.py").read_text(encoding="utf-8")
+          m = re.search(r"jxa_code = f'''(.*?)'''", src, re.S)
+          assert m, "Could not locate jxa_code in app.py"
+          code = (
+              m.group(1)
+              .replace("{{", "{")
+              .replace("}}", "}")
+              .replace("{old_pid}", "999999")
+              .replace("{json.dumps(new_dmg)}", json.dumps("/tmp/scorm_updater_test/test.dmg"))
+              .replace("{json.dumps(mnt_dir)}", json.dumps("/tmp/scorm_updater_test/mnt"))
+              .replace("{json.dumps(app_bundle)}", json.dumps("/tmp/scorm_updater_test/SCORM Studio.app"))
+              .replace("{json.dumps(log_path)}", json.dumps("/tmp/scorm_updater_test/update.log"))
+              .replace("{json.dumps(sh_path)}", json.dumps("/tmp/scorm_updater_test/swap.sh"))
+              .replace("{json.dumps(jxa_path)}", json.dumps("/tmp/scorm_updater_test/updater.js"))
+          )
+          js_path = pathlib.Path("/tmp/scorm_updater_test/updater.js")
+          js_path.write_text(code, encoding="utf-8")
+          scpt_path = "/tmp/scorm_updater_test/updater.scpt"
+          res = subprocess.run(["osacompile", "-l", "JavaScript", "-o", scpt_path, str(js_path)], capture_output=True, text=True)
+          assert res.returncode == 0, f"osacompile failed: {res.stderr}"
+          print("JXA osacompile OK")
+          PY
+          # 2. Verify Cocoa/Foundation ObjC bridge works on this macOS runner
+          osascript -l JavaScript -e 'ObjC.import("Cocoa"); ObjC.import("Foundation"); var c = $.NSColor.colorWithSRGBRedGreenBlueAlpha(0.09,0.07,0.05,1); if (!c) throw new Error("NSColor failed"); "BRIDGE_OK"'
+          # 3. Verify real DMG mount + ditto swap + xattr + detach using the just-built DMG
+          MNT="/tmp/scorm_updater_test/mnt"
+          APP="/tmp/scorm_updater_test/SCORM Studio.app"
+          mkdir -p "$MNT" "$APP"
+          hdiutil attach "dist/SCORM_Studio_macOS.dmg" -nobrowse -quiet -mountpoint "$MNT"
+          SRC="$MNT/SCORM Studio.app"
+          test -d "$SRC"
+          rm -rf "$APP" && ditto "$SRC" "$APP"
+          xattr -cr "$APP" 2>/dev/null || true
+          hdiutil detach "$MNT" -quiet
+          test -d "$APP/Contents/MacOS"
+          echo "DMG swap test OK"
+          rm -rf /tmp/scorm_updater_test
+
       - name: Upload macOS DMG to GitHub Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
