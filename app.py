@@ -732,33 +732,74 @@ def api_update_apply():
 
             if total_len > 0 and downloaded < total_len:
                 raise RuntimeError(f"Incomplete download ({downloaded}/{total_len} bytes)")
+            if not os.path.exists(new_exe) or os.path.getsize(new_exe) < 1024:
+                raise RuntimeError("Downloaded update file is missing or empty.")
+
+            cur_exe = sys.executable
+            cur_dir = os.path.dirname(os.path.abspath(cur_exe))
+            if not os.access(cur_dir, os.W_OK):
+                raise RuntimeError(
+                    f"Cannot write to app folder ({cur_dir}). Move SCORM Studio to a writable folder or download manually."
+                )
 
             _UPDATE_PROGRESS.update({"pct": 100, "state": "relaunching"})
-            cur_exe = sys.executable
+            log_path = os.path.join(tmp_dir, "scorm_studio_update.log")
             bat_path = os.path.join(tmp_dir, "scorm_studio_swap.bat")
             with open(bat_path, "w", encoding="utf-8") as bf:
                 bf.write(
                     "@echo off\r\n"
-                    "setlocal\r\n"
-                    "timeout /t 1 /nobreak >nul\r\n"
+                    "setlocal enabledelayedexpansion\r\n"
+                    "title SCORM Studio Updater\r\n"
+                    "mode con: cols=62 lines=12 >nul 2>&1\r\n"
+                    f'set "LOG={log_path}"\r\n'
+                    f'set "NEW_EXE={new_exe}"\r\n'
+                    f'set "CUR_EXE={cur_exe}"\r\n'
+                    'echo ==== SCORM Studio Update %DATE% %TIME% ==== > "%LOG%"\r\n'
+                    "echo.\r\n"
+                    "echo   Updating SCORM Studio...\r\n"
+                    "echo   Please keep this window open.\r\n"
+                    "echo.\r\n"
+                    "echo   [1/3] Waiting for SCORM Studio to close...\r\n"
+                    "timeout /t 2 /nobreak >nul\r\n"
                     "set /a MTRIES=0\r\n"
                     ":do_move\r\n"
-                    f'move /Y "{new_exe}" "{cur_exe}" >nul 2>&1\r\n'
-                    "if not errorlevel 1 goto moved\r\n"
                     "set /a MTRIES+=1\r\n"
-                    "if %MTRIES% LSS 20 (\r\n"
+                    'echo   [2/3] Installing update (attempt !MTRIES!/30)...\r\n'
+                    'echo Attempt !MTRIES!: moving "%NEW_EXE%" to "%CUR_EXE%" >> "%LOG%"\r\n'
+                    'move /Y "%NEW_EXE%" "%CUR_EXE%" >> "%LOG%" 2>&1\r\n'
+                    "if not errorlevel 1 goto moved\r\n"
+                    "if !MTRIES! LSS 30 (\r\n"
                     "  timeout /t 1 /nobreak >nul\r\n"
                     "  goto do_move\r\n"
                     ")\r\n"
-                    "goto done\r\n"
-                    ":moved\r\n"
+                    "echo.\r\n"
+                    "echo   [ERROR] Could not replace SCORM_Studio.exe after 30 tries.\r\n"
+                    "echo   Your file may be locked by antivirus/DLP or permissions.\r\n"
+                    'echo   Downloaded file: "%NEW_EXE%"\r\n'
+                    'echo   Log file:        "%LOG%"\r\n'
+                    "echo.\r\n"
+                    "echo   Relaunching the previous version...\r\n"
+                    'echo FAILED after 30 tries >> "%LOG%"\r\n'
                     'set "_MEIPASS2="\r\n'
                     'set "_PYI_APPLICATION_HOME_DIR="\r\n'
                     'set "_PYI_ARCHIVE_FILE="\r\n'
                     'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
                     'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
-                    f'start "" "{cur_exe}"\r\n'
-                    ":done\r\n"
+                    'if exist "%CUR_EXE%" start "" "%CUR_EXE%"\r\n'
+                    "pause\r\n"
+                    "goto cleanup\r\n"
+                    ":moved\r\n"
+                    "echo   [3/3] Starting updated SCORM Studio...\r\n"
+                    'echo SUCCESS: moved update and launching >> "%LOG%"\r\n'
+                    'set "_MEIPASS2="\r\n'
+                    'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+                    'set "_PYI_ARCHIVE_FILE="\r\n'
+                    'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+                    'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
+                    'start "" "%CUR_EXE%"\r\n'
+                    "echo   Launched! Closing this window in 2 seconds...\r\n"
+                    "timeout /t 2 /nobreak >nul\r\n"
+                    ":cleanup\r\n"
                     'del "%~f0"\r\n'
                 )
             clean_env = {
@@ -772,7 +813,8 @@ def api_update_apply():
                     if os.path.normcase(os.path.normpath(p)) != os.path.normcase(os.path.normpath(meipass))
                 )
             clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-            subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x08000000, close_fds=True)
+            # Show a small visible updater window (CREATE_NEW_CONSOLE) so the user always sees live status
+            subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=0x00000010, close_fds=True)
             threading.Timer(1.0, _shutdown_for_update).start()
         except Exception as e:
             _UPDATE_PROGRESS.update({"state": "error", "error": str(e)})

@@ -491,23 +491,50 @@ loadState();
         btn.title = `Current: v${u.current} — Click to install v${u.latest}`;
         btn.onclick = async () => {
           btn.disabled = true;
-          label.textContent = 'Downloading...';
-          showToast('Downloading update & relaunching...');
-          const ar = await fetch('/api/update/apply', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ downloadUrl: u.downloadUrl }),
-          });
-          if (ar.ok) {
+          label.textContent = 'Downloading 0%...';
+          showToast('Downloading update...');
+          try {
+            const ar = await fetch('/api/update/apply', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ downloadUrl: u.downloadUrl }),
+            });
+            if (!ar.ok) throw new Error(await ar.text());
             const res = await ar.json().catch(() => ({}));
-            label.textContent = 'Relaunching...';
             if (res.mode === 'git') {
+              label.textContent = 'Relaunching...';
               setTimeout(() => location.reload(), 2500);
+              return;
             }
-          } else {
+            let pollFailures = 0;
+            const poll = setInterval(async () => {
+              try {
+                const pr = await fetch('/api/update/progress');
+                if (!pr.ok) return;
+                pollFailures = 0;
+                const p = await pr.json();
+                const pct = Number(p.pct || 0);
+                if (p.state === 'downloading') {
+                  label.textContent = p.total > 0 ? `Downloading ${pct}%` : 'Downloading...';
+                } else if (p.state === 'relaunching') {
+                  clearInterval(poll);
+                  label.textContent = 'Installing...';
+                  showToast('Opening updater window & relaunching...');
+                } else if (p.state === 'error') {
+                  clearInterval(poll);
+                  btn.disabled = false;
+                  label.textContent = `Update · v${u.latest}`;
+                  showToast('Update failed: ' + (p.error || 'Unknown error'));
+                }
+              } catch (_) {
+                pollFailures += 1;
+                if (pollFailures >= 15) clearInterval(poll);
+              }
+            }, 250);
+          } catch (err) {
             btn.disabled = false;
             label.textContent = `Update · v${u.latest}`;
-            showToast('Update failed: ' + await ar.text());
+            showToast('Update failed: ' + (err.message || err));
           }
         };
       } else {
