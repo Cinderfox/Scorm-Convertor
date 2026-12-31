@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.0.17"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -453,10 +453,46 @@ def _ensure_outputs_fresh():
             active_presentation["dirty"] = False
 
 
+def _normalize_boundary_audio_cues(slides):
+    """Move audio cues stranded right at a slide's end boundary (e.g. from float rounding)
+    cleanly onto the next slide at step 0, delayMs 0 so Next/Next plays every slide's audio."""
+    if not isinstance(slides, list) or len(slides) < 2:
+        return 0
+    moved = 0
+    for i in range(len(slides) - 1):
+        s = slides[i]
+        cues = s.get("audioCues") or []
+        if not cues:
+            continue
+        dur = float(s.get("studioDurationSec") or 0.0)
+        if dur <= 0.1:
+            continue
+        st_times = s.get("stepTimes") or []
+        keep = []
+        for c in cues:
+            if c.get("triggerStep") is not None:
+                keep.append(c)
+                continue
+            st_idx = max(0, int(c.get("step") or 0))
+            step_base = float(st_times[st_idx]) if st_idx < len(st_times) else 0.0
+            cue_start = step_base + max(0.0, float(c.get("delayMs") or 0.0)) / 1000.0
+            if cue_start >= dur - 0.05:
+                c["step"] = 0
+                c["delayMs"] = 0
+                slides[i + 1].setdefault("audioCues", []).append(c)
+                moved += 1
+            else:
+                keep.append(c)
+        if len(keep) != len(cues):
+            s["audioCues"] = keep
+    return moved
+
+
 def _rebuild_outputs():
     """Regenerate standalone HTML in memory from current slide_meta_list + audio_data."""
     pptx_name = active_presentation["name"]
     all_slides = active_presentation["slide_meta_list"]
+    _normalize_boundary_audio_cues(all_slides)
     media = active_presentation["media"]
     audio_data = active_presentation["audio_data"]
 
@@ -1209,6 +1245,7 @@ def handle_upload():
 def api_studio_state():
     import re
     _load_persisted_state()
+    _normalize_boundary_audio_cues(active_presentation.get("slide_meta_list", []))
     slides_summary = []
     for idx, s in enumerate(active_presentation.get("slide_meta_list", [])):
         steps_count = int(s.get("linearStepsCount") or s.get("stepsCount") or 1)

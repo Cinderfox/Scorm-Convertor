@@ -216,8 +216,13 @@ function timeToSlideOffset(tSec) {
   const ranges = getSlideRanges();
   if (!ranges.length) return { slideIndex: 0, stepIndex: 0, offsetSec: 0 };
   const clamped = Math.max(0, Math.min(tSec, ranges[ranges.length - 1].end - 0.01));
-  for (const r of ranges) {
+  for (let ri = 0; ri < ranges.length; ri++) {
+    const r = ranges[ri];
     if (clamped >= r.start && clamped < r.end) {
+      // Snap clips sitting within 50ms of a slide's end cleanly onto the start of the next slide
+      if (ri + 1 < ranges.length && (r.end - clamped) <= 0.05) {
+        return { slideIndex: ranges[ri + 1].index, stepIndex: 0, offsetSec: 0 };
+      }
       const offsetSec = Math.max(0, clamped - r.start);
       const times = getSlideStepTimes(studioState.slides[r.index]);
       let stepIndex = 0;

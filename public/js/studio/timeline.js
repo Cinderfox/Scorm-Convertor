@@ -680,8 +680,8 @@ function renderInspector() {
       <label class="prop-field">
         <span>Next Button Gate${_infoTip('Choose whether learners must click every interactive item on this slide before Next unlocks.')}</span>
         <select id="insp-slide-gate" style="width:100%;padding:5px 8px;font-size:11.5px;background:var(--bg-canvas);color:var(--text-primary);border:1px solid var(--border-strong);border-radius:6px;">
-          <option value="strict" ${slide.requireAllClicks !== false ? 'selected' : ''}>Block Next Until All Items Clicked</option>
-          <option value="free" ${slide.requireAllClicks === false ? 'selected' : ''}>Allow Next Anytime</option>
+          <option value="strict" ${slide.requireAllClicks === true ? 'selected' : ''}>Block Next Until All Items Clicked</option>
+          <option value="free" ${slide.requireAllClicks !== true ? 'selected' : ''}>Allow Next Anytime</option>
         </select>
       </label>
     `;

@@ -1850,6 +1850,35 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
         player_settings = {"playbackMode": "autoplay", "navMode": "strict", "resumeMode": "always", "showMute": True, "showMenu": True, "playerTheme": "light"}
     clean_videos = {k: v for k, v in video_data_obj.items() if k not in ("__images__", "__audio__")}
 
+    # Re-home any non-trigger audio cues stranded right at a slide's end boundary onto the next slide (step 0, 0ms)
+    if isinstance(slide_meta_list, list) and len(slide_meta_list) >= 2:
+        slide_meta_list = copy.deepcopy(slide_meta_list)
+        for _i in range(len(slide_meta_list) - 1):
+            _s = slide_meta_list[_i]
+            _cues = _s.get("audioCues") or []
+            if not _cues:
+                continue
+            _dur = float(_s.get("studioDurationSec") or 0.0)
+            if _dur <= 0.1:
+                continue
+            _st_times = _s.get("stepTimes") or []
+            _keep = []
+            for _c in _cues:
+                if _c.get("triggerStep") is not None:
+                    _keep.append(_c)
+                    continue
+                _st_idx = max(0, int(_c.get("step") or 0))
+                _step_base = float(_st_times[_st_idx]) if _st_idx < len(_st_times) else 0.0
+                _cue_start = _step_base + max(0.0, float(_c.get("delayMs") or 0.0)) / 1000.0
+                if _cue_start >= _dur - 0.05:
+                    _c["step"] = 0
+                    _c["delayMs"] = 0
+                    slide_meta_list[_i + 1].setdefault("audioCues", []).append(_c)
+                else:
+                    _keep.append(_c)
+            if len(_keep) != len(_cues):
+                _s["audioCues"] = _keep
+
     def js_safe_json(data):
         s = json.dumps(data, ensure_ascii=False)
         return s.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
@@ -2283,12 +2312,13 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       position: relative;
       width: 100%;
       height: 4px;
+      margin-top: 0;
       background: rgba(148, 163, 184, 0.35);
       flex-shrink: 0;
       cursor: pointer;
       touch-action: none;
       z-index: 95;
-      transition: height 0.14s ease, background 0.14s ease;
+      transition: height 0.14s ease, margin-top 0.14s ease, background 0.14s ease;
     }
     .module-progress-bar::before {
       content: '';
@@ -2302,6 +2332,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     .module-progress-bar:hover,
     .module-progress-bar.scrubbing {
       height: 6px;
+      margin-top: -2px;
       background: rgba(148, 163, 184, 0.5);
     }
     .module-progress-fill {
@@ -2821,6 +2852,11 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
 
     function replayCurrentSlide() {
       stopAutoPlay();
+      // Reset visual click-to-reveal state so Replay starts fresh,
+      // while keeping completedInteractiveSlides intact so Next stays unlocked if already earned.
+      revealed = [];
+      slideRevealedHistory[currentSlide] = [];
+      mountedDomSlide = -1;
       goToSlide(currentSlide, false);
     }
     const audioData = __AUDIO_DATA_JSON__;
@@ -3412,7 +3448,7 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     function isSlideGateRequired(slideIdx) {
       const meta = slideMeta[slideIdx];
       if (!meta || !getRequiredTriggerSteps(slideIdx).length) return false;
-      return meta.requireAllClicks !== false;
+      return meta.requireAllClicks === true;
     }
 
     function getSlideInteractionStatus(slideIdx) {
