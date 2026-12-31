@@ -173,12 +173,20 @@ async function ensureWaveform(audioKey, canvas, trimInSec, durSec, isLoop = fals
   }
 }
 
-function showToast(msg) {
+function showToast(msg, opts = null) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.style.display = 'block';
+  if (!t) return;
+  const text = String(msg || '');
+  const isLoading = (opts && typeof opts.loading === 'boolean')
+    ? opts.loading
+    : /^(downloading|preparing|exporting|building|uploading|loading|saving|checking)/i.test(text);
+  const durMs = (opts && Number(opts.duration)) || (isLoading ? 3600 : 2800);
+  t.innerHTML = isLoading
+    ? `<span class="toast-spinner" aria-hidden="true"></span><span>${escapeHtml(text)}</span>`
+    : `<span>${escapeHtml(text)}</span>`;
+  t.style.display = 'inline-flex';
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.style.display = 'none'; }, 2800);
+  t._timer = setTimeout(() => { t.style.display = 'none'; }, durMs);
 }
 
 function fmtTime(sec) {
@@ -289,6 +297,7 @@ async function loadProjectsList() {
           playheadSec = 0;
           currentSlide = 0;
           currentStep = 0;
+          if (typeof clearStudioHistory === 'function') clearStudioHistory();
           await loadState();
           showToast(`Loaded "${selectedLabel}"`);
         } else {
@@ -306,6 +315,27 @@ function wireHeaderProjectAndPreviewControls() {
   const modal = document.getElementById('learner-preview-modal');
   const frame = document.getElementById('learner-preview-frame');
   const closeBtn = document.getElementById('btn-close-preview');
+  const repairInput = document.getElementById('input-repair-deck');
+  if (repairInput && !repairInput._wired) {
+    repairInput._wired = true;
+    repairInput.onchange = async () => {
+      const file = repairInput.files && repairInput.files[0];
+      repairInput.value = '';
+      if (!file) return;
+      showToast('Checking PPTX deck match...', { loading: true, duration: 60000 });
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/studio/deck/repair/preview', { method: 'POST', body: fd });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        _openRepairDeckConfirmModal(info);
+      } catch (err) {
+        showToast('Deck check failed: ' + (err.message || err), { loading: false, duration: 4500 });
+      }
+    };
+  }
+
   const prevLoading = document.getElementById('learner-preview-loading');
   const closePreviewModal = () => {
     if (!modal || modal.style.display === 'none') return;
@@ -448,6 +478,17 @@ function wireHeaderProjectAndPreviewControls() {
         expMenu.classList.remove('open');
         expBtn.setAttribute('aria-expanded', 'false');
         const href = a.getAttribute('href') || '';
+        if (a.dataset.directDl === 'true') {
+          ev.preventDefault();
+          const dl = document.createElement('a');
+          dl.href = href;
+          dl.download = '';
+          document.body.appendChild(dl);
+          dl.click();
+          dl.remove();
+          showToast('Preparing audio tracks ZIP...');
+          return;
+        }
         let kind = 'scorm2004';
         if (href.includes('version=1.2')) kind = 'scorm12';
         else if (href.includes('/download/html')) kind = 'html';
@@ -591,4 +632,81 @@ function renderAll() {
 
 function escapeHtml(str) {
   return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function _openRepairDeckConfirmModal(info) {
+  let modal = document.getElementById('repair-deck-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'repair-deck-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,0.68);display:flex;align-items:center;justify-content:center;padding:20px;';
+    document.body.appendChild(modal);
+  }
+  const countOk = !!info.slideCountMatch;
+  const pct = Number(info.matchPct || 0);
+  const badgeColor = !countOk || pct < 50 ? '#ef4444' : (pct < 80 ? '#f59e0b' : '#14b8a6');
+  const badgeBg = !countOk || pct < 50 ? 'rgba(239,68,68,0.16)' : (pct < 80 ? 'rgba(245,158,11,0.16)' : 'rgba(20,184,166,0.16)');
+  const videosText = (info.videosFound && info.videosFound.length)
+    ? `Slide ${info.videosFound.join(', Slide ')}`
+    : 'None detected';
+  const lowNote = (countOk && info.lowSlides && info.lowSlides.length)
+    ? `<div style="font-size:11.5px;color:#fcd34d;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:7px;padding:8px 10px;">Low match on: ${info.lowSlides.map(x => `Slide ${x.slide} (${x.pct}%)`).join(', ')}</div>`
+    : '';
+
+  modal.innerHTML = `
+    <div style="width:440px;max-width:100%;background:var(--bg-panel);border:1px solid var(--border-strong);border-radius:12px;padding:20px;box-shadow:0 22px 54px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:12px;overflow-wrap:anywhere;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <strong style="font-size:14.5px;color:var(--text-primary);">Repair / Swap PPTX Deck</strong>
+        <span style="font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;color:${badgeColor};background:${badgeBg};border:1px solid ${badgeColor};white-space:nowrap;">
+          ${countOk ? `${pct}% match` : 'Slide mismatch'}
+        </span>
+      </div>
+      <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
+        ${countOk
+          ? `<strong>${escapeHtml(info.filename || 'Uploaded deck')}</strong> has a <strong>${pct}% match</strong> with your current project. Are you sure this is the correct deck and want to proceed?`
+          : `<strong>${escapeHtml(info.filename || 'Uploaded deck')}</strong> has <strong>${info.newCount}</strong> slides, but this project has <strong>${info.existingCount}</strong> slides. Please select the matching deck.`}
+      </div>
+      <div style="background:var(--bg-canvas);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--text-secondary);display:flex;flex-direction:column;gap:5px;">
+        <div>Slides: <strong style="color:var(--text-primary);">${info.existingCount}</strong> &rarr; <strong style="color:var(--text-primary);">${info.newCount}</strong></div>
+        <div>Videos in uploaded deck: <strong style="color:var(--text-primary);">${escapeHtml(videosText)}</strong></div>
+        <div>Kept untouched: <strong style="color:var(--audio-text);">${info.audioClipsKept} audio clip(s)</strong>, all language tracks, timings, and TOC</div>
+      </div>
+      ${lowNote}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button type="button" class="btn btn-sm" id="repair-deck-cancel">Cancel</button>
+        ${countOk
+          ? `<button type="button" class="btn ${pct < 60 ? 'btn-danger' : 'btn-primary'} btn-sm" id="repair-deck-apply">${pct < 60 ? 'Swap Anyway' : 'Proceed & Swap Deck'}</button>`
+          : ''}
+      </div>
+    </div>
+  `;
+  modal.style.display = 'flex';
+  const close = () => { modal.style.display = 'none'; };
+  modal.onclick = (ev) => { if (ev.target === modal) close(); };
+  modal.querySelector('#repair-deck-cancel').onclick = close;
+
+  const applyBtn = modal.querySelector('#repair-deck-apply');
+  if (applyBtn) {
+    applyBtn.onclick = async () => {
+      applyBtn.disabled = true;
+      close();
+      showToast('Swapping deck & restoring videos...', { loading: true, duration: 30000 });
+      try {
+        const res = await fetch('/api/studio/deck/repair/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: info.token }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const d = await res.json();
+        await loadState();
+        const vidMsg = (d.videosRestored && d.videosRestored.length)
+          ? ` Restored video on Slide ${d.videosRestored.join(', ')}.`
+          : '';
+        showToast(`Deck updated! Kept all audio & timings.${vidMsg}`, { loading: false, duration: 4200 });
+      } catch (err) {
+        showToast('Swap failed: ' + (err.message || err), { loading: false, duration: 4500 });
+      }
+    };
+  }
 }

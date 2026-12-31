@@ -979,6 +979,14 @@ main.dash-main {
   width: 100%;
   max-width: 540px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.dash-modal-card p,
+.dash-modal-card div {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Resume Active Deck Bar */

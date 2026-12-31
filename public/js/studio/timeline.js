@@ -628,9 +628,22 @@ function renderInspector() {
         <input type="range" id="insp-vol" min="0" max="1" step="0.05" value="${curVol}" style="--pct:${volPct}%" />
       </label>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:4px;">
-        <button class="btn btn-sm" id="insp-crop-ph" title="Crop end of audio to current playhead">Crop @ Playhead</button>
-        <button class="btn btn-sm" id="insp-revert-crop" title="Restore audio to its full uncropped length">Revert Crop</button>
-        <button class="btn btn-danger btn-sm" id="insp-del" style="grid-column:1 / -1;">Delete Audio</button>
+        <button class="btn btn-sm" id="insp-crop-ph" title="Crop end of audio to current playhead" style="display:inline-flex;align-items:center;justify-content:center;gap:6px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span>Crop @ Playhead</span>
+        </button>
+        <button class="btn btn-sm" id="insp-revert-crop" title="Restore audio to its full uncropped length" style="display:inline-flex;align-items:center;justify-content:center;gap:6px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>
+          <span>Revert Crop</span>
+        </button>
+        <button class="btn btn-sm" id="insp-dl-audio" style="grid-column:1 / -1;display:inline-flex;align-items:center;justify-content:center;gap:7px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Download Audio</span>
+        </button>
+        <button class="btn btn-danger btn-sm" id="insp-del" style="grid-column:1 / -1;display:inline-flex;align-items:center;justify-content:center;gap:7px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          <span>Delete Audio</span>
+        </button>
       </div>
     `;
   }
@@ -743,7 +756,14 @@ function renderInspector() {
           <span id="insp-multi-vol-label">Volume (${volPct}%)</span>
           <input type="range" id="insp-multi-vol" min="0" max="1" step="0.05" value="${avgVol.toFixed(2)}" style="--pct:${volPct}%" />
         </label>
-        <button class="btn btn-danger btn-sm" id="insp-multi-del" style="width:100%;margin-top:4px;">Delete ${multiClips.length} Selected</button>
+        <button class="btn btn-sm" id="insp-multi-dl" style="width:100%;margin-top:4px;display:inline-flex;align-items:center;justify-content:center;gap:7px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Download ${multiClips.length} Selected (.zip)</span>
+        </button>
+        <button class="btn btn-danger btn-sm" id="insp-multi-del" style="width:100%;margin-top:4px;display:inline-flex;align-items:center;justify-content:center;gap:7px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          <span>Delete ${multiClips.length} Selected</span>
+        </button>
       `);
     }
     if (clip) {
@@ -821,6 +841,7 @@ function renderInspector() {
       ml.onchange = async () => {
         const nextLang = ml.value;
         if (!nextLang) return;
+        if (typeof pushStudioHistory === 'function') pushStudioHistory('Move clips to track');
         multiClips.forEach(mc => {
           const cObj = (studioState.slides[mc.slideIndex]?.audioCues || []).find(c => c.audioKey === mc.audioKey);
           if (cObj) cObj.lang = nextLang;
@@ -835,6 +856,14 @@ function renderInspector() {
       };
     }
     const md = document.getElementById('insp-multi-del');
+    const mdl = document.getElementById('insp-multi-dl');
+    if (mdl) {
+      mdl.onclick = () => {
+        const keys = multiClips.map(mc => mc.audioKey).join(',');
+        _triggerAudioDownload(`/api/studio/audio/download-all?keys=${encodeURIComponent(keys)}`);
+        showToast(`Downloading ${multiClips.length} selected audio clip(s)...`);
+      };
+    }
     if (md) {
       md.onclick = () => {
         if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
@@ -855,6 +884,7 @@ function renderInspector() {
     if (langSel) {
       langSel.onchange = async () => {
         const nextLang = langSel.value;
+        if (typeof pushStudioHistory === 'function') pushStudioHistory('Move clip to track');
         const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
         if (cObj) cObj.lang = nextLang;
         renderAll();
@@ -949,6 +979,7 @@ function renderInspector() {
         showToast('Move playhead inside the audio clip to crop');
         return;
       }
+      if (typeof pushStudioHistory === 'function') pushStudioHistory('Crop audio');
       const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -980,6 +1011,7 @@ function renderInspector() {
         return;
       }
       const restoredDur = Math.max(0.2, Math.round(fullDur * 100) / 100);
+      if (typeof pushStudioHistory === 'function') pushStudioHistory('Revert audio crop');
       const r = await fetch(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -995,6 +1027,13 @@ function renderInspector() {
         renderAll();
       }
     };
+    const dlAudioBtn = document.getElementById('insp-dl-audio');
+    if (dlAudioBtn) {
+      dlAudioBtn.onclick = () => {
+        _triggerAudioDownload(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}/download`);
+        showToast(`Downloading ${clip.label || 'audio'}...`);
+      };
+    }
     document.getElementById('insp-del').onclick = () => {
       if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
       deleteAudioClipsInstant([clip.audioKey]);
@@ -1008,6 +1047,7 @@ function renderInspector() {
     const prevDur = Number(slide.durationSec) || 5;
     if (newDur !== undefined) payload.durationSec = Math.max(1, Number(newDur) || 5);
     if (Array.isArray(newStepTimes)) payload.stepTimes = newStepTimes;
+    if (typeof pushStudioHistory === 'function') pushStudioHistory(`Slide ${currentSlide + 1} timing`);
     if (payload.durationSec !== undefined) {
       slide.durationSec = payload.durationSec;
       if (payload.stepTimes === undefined && Array.isArray(slide.stepTimes)) {
@@ -1085,6 +1125,7 @@ function renderInspector() {
     gateSel.onchange = async () => {
       if (typeof pauseStudioPlayback === 'function') pauseStudioPlayback();
       const v = gateSel.value === 'free' ? false : true;
+      if (typeof pushStudioHistory === 'function') pushStudioHistory('Change next button gate');
       const res = await fetch(`/api/studio/slide/${currentSlide}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1327,6 +1368,7 @@ function renderTimeline() {
             renderAll();
             return;
           }
+          if (typeof pushStudioHistory === 'function') pushStudioHistory('Move step marker');
           const updated = [...times];
           updated[st] = newTime;
           s.stepTimes = updated;
@@ -1397,6 +1439,7 @@ function renderTimeline() {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         if (newDur === origDur) return;
+        if (typeof pushStudioHistory === 'function') pushStudioHistory(`Resize Slide ${r.index + 1}`);
         const origStepTimes = Array.isArray(s.stepTimes) ? s.stepTimes.slice() : s.stepTimes;
         s.durationSec = newDur;
         if (Array.isArray(s.stepTimes)) {
@@ -1491,11 +1534,15 @@ function renderTimeline() {
     const eyeSvg = isHidden
       ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
       : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const dlSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 
     hdrEl.innerHTML = isHidden ? `
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
         <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">A${langIdx + 1} · ${escapeHtml(langLabel)} (hidden)</span>
-        <button type="button" class="lang-icon-btn" data-toggle-hide-lang="${escapeHtml(langCode)}" title="Show ${escapeHtml(langLabel)} track">${eyeSvg}</button>
+        <div style="display:inline-flex;align-items:center;gap:2px;flex-shrink:0;">
+          ${allAudioClips.length ? `<button type="button" class="lang-icon-btn" data-dl-lang="${escapeHtml(langCode)}" title="Download ${escapeHtml(langLabel)} audio${allAudioClips.length > 1 ? ' (.zip)' : ''}">${dlSvg}</button>` : ''}
+          <button type="button" class="lang-icon-btn" data-toggle-hide-lang="${escapeHtml(langCode)}" title="Show ${escapeHtml(langLabel)} track">${eyeSvg}</button>
+        </div>
       </div>
     ` : `
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;">
@@ -1504,6 +1551,7 @@ function renderTimeline() {
           <span ${isPrimary ? 'id="audio-track-sub"' : ''}>${allAudioClips.length ? `${allAudioClips.length} clip${allAudioClips.length > 1 ? 's' : ''}` : 'Empty'}</span>
         </div>
         <div style="display:inline-flex;align-items:center;gap:2px;flex-shrink:0;">
+          ${allAudioClips.length ? `<button type="button" class="lang-icon-btn" data-dl-lang="${escapeHtml(langCode)}" title="Download ${escapeHtml(langLabel)} audio${allAudioClips.length > 1 ? ' (.zip)' : ''}">${dlSvg}</button>` : ''}
           ${langs.length > 1 ? `<button type="button" class="lang-icon-btn" data-toggle-hide-lang="${escapeHtml(langCode)}" title="Hide ${escapeHtml(langLabel)} track while editing">${eyeSvg}</button>` : ''}
           ${langs.length > 1 ? `<button type="button" class="lang-del-btn" data-del-lang="${escapeHtml(langCode)}" title="Remove ${escapeHtml(langLabel)} track">&times;</button>` : ''}
         </div>
@@ -1539,6 +1587,14 @@ function renderTimeline() {
         pendingUploadLang = langCode;
         const picker = document.getElementById('mp3-picker');
         if (picker) picker.click();
+      };
+    }
+    const dlLangBtn = hdrEl.querySelector('[data-dl-lang]');
+    if (dlLangBtn) {
+      dlLangBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        _triggerAudioDownload(`/api/studio/audio/download-all?lang=${encodeURIComponent(langCode)}`);
+        showToast(allAudioClips.length > 1 ? `Downloading ${langLabel} audio (.zip)...` : `Downloading ${langLabel} audio...`);
       };
     }
     const delLangBtn = hdrEl.querySelector('[data-del-lang]');
@@ -1601,13 +1657,21 @@ function renderTimeline() {
         ev.preventDefault();
         ev.stopPropagation();
         selectedAudioKey = clip.audioKey;
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', n === el));
         renderInspector();
         const menu = document.getElementById('audio-ctx-menu');
         menu.style.left = ev.clientX + 'px';
         menu.style.top = ev.clientY + 'px';
         menu.style.display = 'block';
-        document.getElementById('ctx-del-audio').onclick = () => {
+        const ctxDl = document.getElementById('ctx-dl-audio');
+      if (ctxDl) {
+        ctxDl.onclick = () => {
+          menu.style.display = 'none';
+          _triggerAudioDownload(`/api/studio/audio/${encodeURIComponent(clip.audioKey)}/download`);
+          showToast(`Downloading ${clip.label || 'audio'}...`);
+        };
+      }
+      document.getElementById('ctx-del-audio').onclick = () => {
           menu.style.display = 'none';
           deleteAudioClip(clip.audioKey);
         };
@@ -1618,7 +1682,7 @@ function renderTimeline() {
         ev.stopPropagation();
         ev.preventDefault();
         selectedAudioKey = clip.audioKey;
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', n === el));
         renderInspector();
         const startX = ev.clientX;
         const origStart = clip.startSec;
@@ -1657,6 +1721,7 @@ function renderTimeline() {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           if (newTrim === origTrim && newDur === origDur) return;
+          if (typeof pushStudioHistory === 'function') pushStudioHistory('Trim audio start');
           const loc = timeToSlideOffset(newStart);
           const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
           const stepBaseSec = times[loc.stepIndex] || 0;
@@ -1696,7 +1761,7 @@ function renderTimeline() {
         ev.stopPropagation();
         ev.preventDefault();
         selectedAudioKey = clip.audioKey;
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', n === el));
+        document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', n === el));
         renderInspector();
         const startX = ev.clientX;
         const origDur = Number(clip.durationSec) || 5.0;
@@ -1725,6 +1790,7 @@ function renderTimeline() {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           if (newDur === origDur) return;
+          if (typeof pushStudioHistory === 'function') pushStudioHistory('Trim audio end');
           const cObj = (studioState.slides[clip.slideIndex]?.audioCues || []).find(c => c.audioKey === clip.audioKey);
           if (cObj) cObj.durationSec = newDur;
           renderAll();
@@ -1758,7 +1824,7 @@ function renderTimeline() {
             selectedAudioKeys.add(clip.audioKey);
             selectedAudioKey = clip.audioKey;
           }
-          aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+          document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
           renderInspector();
           return;
         }
@@ -1767,7 +1833,7 @@ function renderTimeline() {
         } else {
           selectedAudioKey = clip.audioKey;
         }
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+        document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
         renderInspector();
 
         const startX = ev.clientX;
@@ -1840,6 +1906,7 @@ function renderTimeline() {
           window.removeEventListener('mouseup', onUp);
           if (!moved) return;
           const langChanged = hoveredLang && hoveredLang !== langCode;
+          if (typeof pushStudioHistory === 'function') pushStudioHistory(langChanged ? 'Move clip to track' : 'Move audio clip');
           const patches = [];
           dragGroup.forEach(item => {
             const loc = timeToSlideOffset(item.newStart);
@@ -1923,7 +1990,7 @@ function renderTimeline() {
         });
         selectedAudioKeys = nextSel;
         selectedAudioKey = nextSel.size ? Array.from(nextSel)[0] : null;
-        aLane.querySelectorAll('.a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
+        document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.toggle('selected', isAudioSelected(n.dataset.audioKey)));
       };
 
       const onUp = () => {
@@ -1932,7 +1999,7 @@ function renderTimeline() {
         if (boxEl && boxEl.parentNode) boxEl.parentNode.removeChild(boxEl);
         if (!dragged && !additive) {
           clearAudioSelection();
-          aLane.querySelectorAll('.a-clip').forEach(n => n.classList.remove('selected'));
+          document.querySelectorAll('#audio-lanes-wrap .a-clip').forEach(n => n.classList.remove('selected'));
         }
         renderInspector();
       };
@@ -2141,6 +2208,7 @@ function _openRemoveLanguageModal(langName) {
     moveBtn.onclick = async () => {
       const target = modal.querySelector('#rm-lang-target').value || others[0];
       moveBtn.disabled = true;
+      if (typeof pushStudioHistory === 'function') pushStudioHistory(`Remove ${langName} track`);
       affected.forEach(mc => {
         const cObj = (studioState.slides[mc.slideIndex]?.audioCues || []).find(c => c.audioKey === mc.audioKey);
         if (cObj) cObj.lang = target;
@@ -2157,6 +2225,7 @@ function _openRemoveLanguageModal(langName) {
 
   modal.querySelector('#rm-lang-delete').onclick = async () => {
     const keys = affected.map(mc => mc.audioKey);
+    if (typeof pushStudioHistory === 'function') pushStudioHistory(`Remove ${langName} track`);
     if (keys.length) {
       if (typeof stopPreviewAudio === 'function') stopPreviewAudio();
       studioState.slides.forEach(s => {
@@ -2224,6 +2293,15 @@ function _openAddLanguageModal() {
   modal.querySelector('#lang-custom-add').onclick = () => {
     doAdd(modal.querySelector('#lang-custom-label').value);
   };
+}
+
+function _triggerAudioDownload(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function _bindStudioLanguageToolbar() {

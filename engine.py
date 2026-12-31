@@ -1316,17 +1316,26 @@ def extract_b2b_hyperlinks(pptx_file_path, anim_info=None):
     return hyperlinks_by_slide
 
 def extract_b2b_media(pptx_file_path):
-    """Extracts embedded MP4 videos and audio files from PPTX package."""
+    """Extracts embedded MP4 videos and audio files from PPTX package as data URIs."""
+    _mime_map = {
+        '.mp4': 'video/mp4',
+        '.m4v': 'video/mp4',
+        '.mov': 'video/mp4',
+        '.webm': 'video/webm',
+        '.mp3': 'audio/mpeg',
+        '.m4a': 'audio/mp4',
+        '.wav': 'audio/wav',
+    }
     media_dict = {}
     with zipfile.ZipFile(pptx_file_path, 'r') as z:
         for fname in z.namelist():
             if fname.startswith('ppt/media/'):
                 ext = os.path.splitext(fname)[1].lower()
-                if ext in ('.mp4', '.m4v', '.mov', '.webm', '.mp3', '.m4a', '.wav'):
+                if ext in _mime_map:
                     raw_bytes = z.read(fname)
                     b64_str = base64.b64encode(raw_bytes).decode('utf-8')
                     key = os.path.splitext(os.path.basename(fname))[0]
-                    media_dict[key] = b64_str
+                    media_dict[key] = f"data:{_mime_map[ext]};base64,{b64_str}"
     return media_dict
 
 def extract_b2b_slide_videos(pptx_file_path):
@@ -3218,6 +3227,17 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
     }
 
     function playTriggerAudio(slideIdx, triggerStepIdx) {
+      // Look up trigger-specific MP3 first — if this card has no custom audio attached,
+      // leave the slide's narration audio playing uninterrupted.
+      const meta = slideMeta[slideIdx];
+      if (!meta || !Array.isArray(meta.audioCues)) return;
+      const trigMatches = meta.audioCues.filter(c => c.triggerStep !== null && c.triggerStep !== undefined && Number(c.triggerStep) === Number(triggerStepIdx));
+      const cue = trigMatches.find(c => _getCueLang(c) === activeAudioLang)
+        || trigMatches.find(c => _getCueLang(c) === defaultAudioLang)
+        || trigMatches[0];
+      if (!cue) return;
+      const src = audioData[cue.audioKey];
+      if (!src) return;
       while (activeAudioTimers.length) {
         clearTimeout(activeAudioTimers.pop());
       }
@@ -3225,19 +3245,11 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       for (let i = activeAudioPlayers.length - 1; i >= 0; i--) {
         const entry = activeAudioPlayers[i];
         if (!entry.acrossSlides) {
+          if (entry.stopTimer) { clearTimeout(entry.stopTimer); entry.stopTimer = null; }
           try { entry.audio.pause(); entry.audio.currentTime = 0; } catch (e) {}
           activeAudioPlayers.splice(i, 1);
         }
       }
-      const meta = slideMeta[slideIdx];
-      if (!meta || !Array.isArray(meta.audioCues)) return;
-      const trigMatches = meta.audioCues.filter(c => Number(c.triggerStep) === Number(triggerStepIdx));
-      const cue = trigMatches.find(c => _getCueLang(c) === activeAudioLang)
-        || trigMatches.find(c => _getCueLang(c) === defaultAudioLang)
-        || trigMatches[0];
-      if (!cue) return;
-      const src = audioData[cue.audioKey];
-      if (!src) return;
       try {
         const a = new Audio(src);
         a.loop = false;
@@ -3940,11 +3952,17 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       const meta = slideMeta[currentSlide];
       if (meta && meta.hasVideo) {
         const v = document.getElementById('slide-interactive-video');
-        if (v) {
-          if (v.paused) { v.play(); resumePausedAudio(); }
-          else { v.pause(); pauseActiveAudio(); }
+        if (v && !v.error && v.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE) {
+          if (v.paused) {
+            const pr = v.play();
+            if (pr && pr.catch) pr.catch(() => {});
+            resumePausedAudio();
+          } else {
+            v.pause();
+            pauseActiveAudio();
+          }
+          return;
         }
-        return;
       }
 
       if (isAutoPlaying) {
@@ -5456,6 +5474,42 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       };
     }
 
+    function showStandaloneStartOverlay(targetSlide) {
+      if (document.getElementById('standalone-start-overlay')) return;
+      _resumePromptOpen = true;
+      const isDark = document.body.classList.contains('theme-dark');
+      const hasAudio = Object.keys(audioData || {}).length > 0;
+      const ov = document.createElement('div');
+      ov.id = 'standalone-start-overlay';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:24px;background:' + (isDark ? 'rgba(9,13,22,0.72)' : 'rgba(15,23,42,0.52)') + ';backdrop-filter:blur(6px);cursor:pointer;';
+      const cardBg = isDark ? '#0f172a' : '#ffffff';
+      const cardBorder = isDark ? '#334155' : 'rgba(15,23,42,0.12)';
+      const titleCol = isDark ? '#f8fafc' : '#0f172a';
+      const subCol = isDark ? '#94a3b8' : '#64748b';
+      const safeTitle = (document.title || 'Presentation').replace(/</g, '&lt;');
+      ov.innerHTML = `
+        <div style="background:${cardBg};border:1px solid ${cardBorder};border-radius:16px;padding:30px 36px;max-width:440px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.35);display:flex;flex-direction:column;align-items:center;gap:14px;">
+          <button type="button" id="standalone-start-btn" aria-label="Start Presentation" style="width:66px;height:66px;border-radius:50%;border:none;background:linear-gradient(135deg,#2563eb 0%,#06b6d4 100%);color:#ffffff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px rgba(37,99,235,0.42);">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" style="margin-left:3px;"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <div style="font-size:17px;font-weight:700;color:${titleCol};line-height:1.3;overflow-wrap:anywhere;">${safeTitle}</div>
+          <div style="font-size:13px;color:${subCol};">${hasAudio ? 'Click anywhere to proceed' : 'Click anywhere to start presentation'}</div>
+        </div>
+      `;
+      const startNow = () => {
+        ov.remove();
+        _resumePromptOpen = false;
+        goToSlide(targetSlide, false, false);
+        if (targetSlide > 0) {
+          showPlayerToast(`resumed at page ${targetSlide + 1} / ${totalSlides}`);
+        }
+      };
+      ov.onclick = startNow;
+      document.body.appendChild(ov);
+      const btn = document.getElementById('standalone-start-btn');
+      if (btn) btn.focus();
+    }
+
     window.onload = function() {
       initVideoBlobUrls();
       initProgressBarScrubber();
@@ -5470,6 +5524,10 @@ def generate_b2b_html(pptx_name, slide_meta_list, video_data_obj=None, audio_dat
       if (resumeMode === 'prompt' && savedSlide > 0) {
         goToSlide(0, false, true);
         showResumePrompt(savedSlide);
+      } else if (window.__STANDALONE_HTML__ === true) {
+        // Standalone HTML: stay paused on Slide 1 until clicked so Chrome unlocks audio cleanly.
+        goToSlide(savedSlide, false, true);
+        showStandaloneStartOverlay(savedSlide);
       } else {
         goToSlide(savedSlide);
         if (savedSlide > 0) {

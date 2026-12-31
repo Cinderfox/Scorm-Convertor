@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import re
+import zipfile
 import os
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import urllib.request
 import uuid
 from flask import Flask, request, jsonify, Response, send_from_directory, send_file
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "Cinderfox/Scorm-Convertor"
 
 if getattr(sys, 'frozen', False):
@@ -174,8 +175,10 @@ def _write_assets_dir(assets_dir, media, audio_data):
             for i, (k, v) in enumerate(imgs.items()):
                 _save_item("images", "img", i, k, v)
         for i, (k, v) in enumerate(media.items()):
-            if k == "__images__":
+            if k in ("__images__", "__audio__"):
                 continue
+            if isinstance(v, str) and v and not v.startswith("data:"):
+                v = f"data:video/mp4;base64,{v}"
             _save_item("video", "vid", i, k, v)
 
     if isinstance(audio_data, dict):
@@ -1680,6 +1683,147 @@ def api_studio_import_project():
         return Response(f"Failed to import project: {e}", status=400)
 
 
+_PENDING_REPAIR_DECK = None
+
+
+def _extract_dom_words(dom_html):
+    txt = re.sub(r"<style[^>]*>.*?</style>", " ", str(dom_html or ""), flags=re.I | re.S)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = re.sub(r"[^a-zA-Z0-9\u0900-\u0DFF]+", " ", txt).lower()
+    return {w for w in txt.split() if len(w) >= 2}
+
+
+def _compute_deck_match(existing_slides, new_slides):
+    ex_n = len(existing_slides)
+    nw_n = len(new_slides)
+    if ex_n != nw_n or ex_n == 0:
+        return {
+            "slideCountMatch": (ex_n == nw_n and ex_n > 0),
+            "existingCount": ex_n,
+            "newCount": nw_n,
+            "matchPct": 0,
+            "lowSlides": [],
+        }
+    total_score = 0.0
+    low_slides = []
+    for i in range(ex_n):
+        w1 = _extract_dom_words(existing_slides[i].get("domHtml"))
+        w2 = _extract_dom_words(new_slides[i].get("domHtml"))
+        if not w1 and not w2:
+            sc = 1.0
+        elif not w1 or not w2:
+            sc = 0.0
+        else:
+            sc = len(w1 & w2) / max(1, len(w1 | w2))
+        total_score += sc
+        if sc < 0.5:
+            low_slides.append({"slide": i + 1, "pct": round(sc * 100)})
+    return {
+        "slideCountMatch": True,
+        "existingCount": ex_n,
+        "newCount": nw_n,
+        "matchPct": int(round((total_score / ex_n) * 100)),
+        "lowSlides": low_slides,
+    }
+
+
+@app.route('/api/studio/deck/repair/preview', methods=['POST'])
+def api_studio_repair_deck_preview():
+    global _PENDING_REPAIR_DECK
+    _load_persisted_state()
+    existing = active_presentation.get("slide_meta_list", [])
+    if not existing:
+        return Response("No active project loaded.", status=400)
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return Response("No .pptx file provided.", status=400)
+    if not f.filename.lower().endswith(".pptx"):
+        return Response("Please select a .pptx file.", status=400)
+
+    raw_bytes = f.read()
+    if not raw_bytes:
+        return Response("Uploaded file is empty.", status=400)
+
+    pptx_name = os.path.splitext(os.path.basename(f.filename))[0] or "deck"
+    try:
+        with tempfile.TemporaryDirectory(prefix="pptx_repair_") as tmp_dir:
+            temp_pptx = os.path.join(tmp_dir, f"{pptx_name}.pptx")
+            with open(temp_pptx, "wb") as tf:
+                tf.write(raw_bytes)
+            _out_html, new_slides, media = convert_b2b_pptx(temp_pptx, output_dir=tmp_dir, status_callback=log_info)
+    except Exception as e:
+        return Response(f"Failed to parse PPTX: {e}", status=500)
+
+    if isinstance(media, dict) and "__audio__" in media:
+        media.pop("__audio__", None)
+
+    match = _compute_deck_match(existing, new_slides)
+    token = uuid.uuid4().hex
+    videos_found = [
+        i + 1 for i, s in enumerate(new_slides)
+        if s.get("hasVideo") and s.get("videoKey") and isinstance(media, dict) and media.get(s.get("videoKey"))
+    ]
+    audio_clips_kept = sum(len(s.get("audioCues") or []) for s in existing)
+    _PENDING_REPAIR_DECK = {
+        "token": token,
+        "project_id": active_presentation.get("project_id", "default"),
+        "filename": os.path.basename(f.filename),
+        "slides": new_slides,
+        "media": media or {},
+        "slideCountMatch": match["slideCountMatch"],
+        "videosFound": videos_found,
+    }
+    return jsonify({
+        "status": "ok",
+        "token": token,
+        "filename": os.path.basename(f.filename),
+        "slideCountMatch": match["slideCountMatch"],
+        "existingCount": match["existingCount"],
+        "newCount": match["newCount"],
+        "matchPct": match["matchPct"],
+        "lowSlides": match["lowSlides"],
+        "videosFound": videos_found,
+        "audioClipsKept": audio_clips_kept,
+    })
+
+
+@app.route('/api/studio/deck/repair/apply', methods=['POST'])
+def api_studio_repair_deck_apply():
+    global _PENDING_REPAIR_DECK
+    _load_persisted_state()
+    payload = request.get_json(silent=True) or {}
+    token = str(payload.get("token") or "")
+    pending = _PENDING_REPAIR_DECK
+    if not pending or pending.get("token") != token:
+        return Response("Repair session expired. Please select the .pptx file again.", status=400)
+    if pending.get("project_id") != active_presentation.get("project_id", "default"):
+        return Response("Active project changed. Please re-select the .pptx file.", status=400)
+    if not pending.get("slideCountMatch"):
+        return Response("Slide count does not match. Cannot swap a different deck.", status=400)
+
+    existing = active_presentation.get("slide_meta_list", [])
+    new_slides = pending["slides"]
+    visual_fields = (
+        "domHtml", "slideWidth", "slideHeight", "animWaves", "interactiveEffects",
+        "triggerMap", "triggerLabels", "mediaControlTriggers", "transition",
+        "hasVideo", "videoKey", "videoAutoplay", "left", "top", "width", "height",
+        "notes", "hyperlinks", "stepsCount", "linearStepsCount",
+    )
+    for i, cur_s in enumerate(existing):
+        ns = new_slides[i]
+        for k in visual_fields:
+            if k in ns:
+                cur_s[k] = ns[k]
+
+    active_presentation["media"] = pending["media"]
+    active_presentation["html"] = None
+    videos_restored = pending.get("videosFound", [])
+    _PENDING_REPAIR_DECK = None
+    _cleanup_redundant_outputs()
+    _save_studio_state(dirty=True, save_media=True)
+    return jsonify({"status": "success", "videosRestored": videos_restored})
+
+
 @app.route('/api/studio/slide/<int:slide_idx>', methods=['PATCH'])
 def api_studio_update_slide(slide_idx):
     _load_persisted_state()
@@ -2018,7 +2162,35 @@ def api_studio_get_video(video_key):
         return Response("Video not found.", status=404)
     header, b64_payload = data_uri.split(",", 1) if "," in data_uri else ("data:video/mp4;base64", data_uri)
     mime = header.split(";")[0].replace("data:", "") or "video/mp4"
-    return Response(base64.b64decode(b64_payload), mimetype=mime)
+    raw_bytes = base64.b64decode(b64_payload)
+    total = len(raw_bytes)
+    range_hdr = request.headers.get("Range")
+    if range_hdr and range_hdr.startswith("bytes="):
+        spec = range_hdr.replace("bytes=", "", 1).split(",")[0].strip()
+        start_s, _, end_s = spec.partition("-")
+        try:
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else (total - 1)
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+        except ValueError:
+            start, end = 0, total - 1
+        chunk = raw_bytes[start:end + 1]
+        return Response(
+            chunk,
+            status=206,
+            mimetype=mime,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+    return Response(
+        raw_bytes,
+        mimetype=mime,
+        headers={"Accept-Ranges": "bytes", "Content-Length": str(total)},
+    )
 
 
 @app.route('/api/studio/audio/<audio_key>', methods=['GET'])
@@ -2060,11 +2232,188 @@ def api_studio_get_audio(audio_key):
     )
 
 
+def _audio_ext_from_mime(mime):
+    m = (mime or "").lower()
+    if "wav" in m:
+        return ".wav"
+    if "flac" in m:
+        return ".flac"
+    if "ogg" in m:
+        return ".ogg"
+    if "aac" in m:
+        return ".aac"
+    if "mp4" in m or "m4a" in m:
+        return ".m4a"
+    return ".mp3"
+
+
+def _safe_dl_name(raw, fallback="audio"):
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(raw or "").strip())
+    s = re.sub(r"\s+", " ", s).strip(" ._")
+    return s or fallback
+
+
+def _decode_audio_uri(data_uri):
+    header, b64_payload = data_uri.split(",", 1) if "," in data_uri else ("data:audio/mpeg;base64", data_uri)
+    mime = header.split(";")[0].replace("data:", "").strip() or "audio/mpeg"
+    return base64.b64decode(b64_payload), mime, _audio_ext_from_mime(mime)
+
+
+def _find_audio_cue(audio_key):
+    slides = active_presentation.get("slide_meta_list", [])
+    for s_idx, s in enumerate(slides):
+        for c in (s.get("audioCues") or []):
+            if c.get("audioKey") == audio_key:
+                return s_idx, c
+    return None, None
+
+
+@app.route('/api/studio/audio/<audio_key>/download', methods=['GET'])
+def api_studio_download_audio(audio_key):
+    _load_persisted_state()
+    data_uri = active_presentation.get("audio_data", {}).get(audio_key)
+    if not data_uri:
+        return Response("Audio not found.", status=404)
+    raw_bytes, mime, ext = _decode_audio_uri(data_uri)
+    s_idx, cue = _find_audio_cue(audio_key)
+    base_label = _safe_dl_name((cue or {}).get("label") or audio_key, audio_key)
+    if not os.path.splitext(base_label)[1]:
+        base_label = f"{base_label}{ext}"
+    if s_idx is not None and not base_label.lower().startswith(f"slide{s_idx + 1:02d}"):
+        filename = f"Slide{s_idx + 1:02d}_{base_label}"
+    else:
+        filename = base_label
+    return send_file(
+        io.BytesIO(raw_bytes),
+        mimetype=mime,
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+@app.route('/api/studio/audio/download-all', methods=['GET'])
+def api_studio_download_audio_all():
+    _load_persisted_state()
+    lang_filter = str(request.args.get("lang") or "").strip()
+    keys_raw = str(request.args.get("keys") or "").strip()
+    key_filter = {k.strip() for k in keys_raw.split(",") if k.strip()} if keys_raw else None
+
+    ps = active_presentation.get("player_settings") or DEFAULT_PLAYER_SETTINGS
+    default_lang = str(ps.get("defaultAudioLang") or "English").strip() or "English"
+    audio_map = active_presentation.get("audio_data", {}) or {}
+    slides = active_presentation.get("slide_meta_list", []) or []
+    proj_name = _safe_dl_name(active_presentation.get("name") or "presentation", "presentation")
+
+    items = []
+    for s_idx, s in enumerate(slides):
+        cues = sorted(
+            s.get("audioCues") or [],
+            key=lambda c: (int(c.get("step") or 0), float(c.get("delayMs") or 0)),
+        )
+        for c in cues:
+            ak = c.get("audioKey")
+            if not ak or ak not in audio_map:
+                continue
+            if key_filter is not None and ak not in key_filter:
+                continue
+            cue_lang = str(c.get("lang") or default_lang).strip() or default_lang
+            if lang_filter and lang_filter != "__all__" and cue_lang != lang_filter:
+                continue
+            items.append((s_idx, cue_lang, ak, c))
+
+    if not items:
+        return Response("No audio clips found for this selection.", status=404)
+
+    # Single clip: return the raw audio file directly (no pointless 1-file ZIP)
+    if len(items) == 1:
+        s_idx, cue_lang, ak, cue = items[0]
+        raw_bytes, mime, ext = _decode_audio_uri(audio_map[ak])
+        base_label = _safe_dl_name(cue.get("label") or ak, ak)
+        if not os.path.splitext(base_label)[1]:
+            base_label = f"{base_label}{ext}"
+        filename = base_label if base_label.lower().startswith(f"slide{s_idx + 1:02d}") else f"Slide{s_idx + 1:02d}_{base_label}"
+        return send_file(io.BytesIO(raw_bytes), mimetype=mime, as_attachment=True, download_name=filename)
+
+    multi_lang_export = (not lang_filter or lang_filter == "__all__") and len({it[1] for it in items}) > 1
+    buf = io.BytesIO()
+    used_names = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for s_idx, cue_lang, ak, cue in items:
+            raw_bytes, _mime, ext = _decode_audio_uri(audio_map[ak])
+            base_label = _safe_dl_name(cue.get("label") or ak, ak)
+            if not os.path.splitext(base_label)[1]:
+                base_label = f"{base_label}{ext}"
+            entry_base = base_label if base_label.lower().startswith(f"slide{s_idx + 1:02d}") else f"Slide{s_idx + 1:02d}_{base_label}"
+            arc_name = f"{_safe_dl_name(cue_lang, 'audio')}/{entry_base}" if multi_lang_export else entry_base
+            # Deduplicate identical arc names cleanly
+            stem, a_ext = os.path.splitext(arc_name)
+            cand = arc_name
+            n = 2
+            while cand.lower() in used_names:
+                cand = f"{stem} ({n}){a_ext}"
+                n += 1
+            used_names.add(cand.lower())
+            zf.writestr(cand, raw_bytes)
+
+    buf.seek(0)
+    if key_filter is not None:
+        zip_name = f"{proj_name}_selected_audio.zip"
+    elif lang_filter and lang_filter != "__all__":
+        zip_name = f"{proj_name}_{_safe_dl_name(lang_filter, 'track')}_audio.zip"
+    else:
+        zip_name = f"{proj_name}_all_audio.zip"
+
+    return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=zip_name)
+
+
+_deleted_audio_stash = {}
+
+
+def _stash_deleted_audio(audio_key, data_uri):
+    if not audio_key or not data_uri:
+        return
+    pid = active_presentation.get("project_id") or "default"
+    bucket = _deleted_audio_stash.setdefault(pid, {})
+    bucket[audio_key] = data_uri
+    while len(bucket) > 50:
+        oldest_k = next(iter(bucket))
+        del bucket[oldest_k]
+
+
+def _restore_stashed_audio_keys(needed_keys):
+    if not needed_keys:
+        return 0
+    pid = active_presentation.get("project_id") or "default"
+    bucket = _deleted_audio_stash.get(pid) or {}
+    audio_map = active_presentation.setdefault("audio_data", {})
+    batch_files = []
+    restored = 0
+    for k in needed_keys:
+        if k in audio_map:
+            continue
+        data_uri = bucket.get(k)
+        if not data_uri:
+            continue
+        audio_map[k] = data_uri
+        header, b64_payload = data_uri.split(",", 1) if "," in data_uri else ("data:audio/mpeg;base64", data_uri)
+        mime = header.split(";")[0].replace("data:", "") or "audio/mpeg"
+        try:
+            raw_bytes = base64.b64decode(b64_payload)
+            batch_files.append((k, mime, raw_bytes))
+        except Exception:
+            pass
+        restored += 1
+    if batch_files:
+        _upsert_audio_batch_files(batch_files)
+    return restored
+
+
 @app.route('/api/studio/audio/<audio_key>', methods=['DELETE'])
 def api_studio_delete_audio(audio_key):
     _load_persisted_state()
     removed = False
     if audio_key in active_presentation.get("audio_data", {}):
+        _stash_deleted_audio(audio_key, active_presentation["audio_data"][audio_key])
         del active_presentation["audio_data"][audio_key]
         removed = True
 
@@ -2083,6 +2432,92 @@ def api_studio_delete_audio(audio_key):
     return jsonify({"status": "success"})
 
 
+@app.route('/api/studio/history/restore', methods=['POST'])
+def api_studio_history_restore():
+    _load_persisted_state()
+    payload = request.get_json(silent=True) or {}
+    slides_in = payload.get("slides")
+    ps_in = payload.get("playerSettings")
+
+    slides_meta = active_presentation.get("slide_meta_list") or []
+    needed_audio_keys = set()
+
+    if isinstance(slides_in, list):
+        for s_snap in slides_in:
+            if not isinstance(s_snap, dict):
+                continue
+            idx = s_snap.get("index")
+            if not isinstance(idx, int) or idx < 0 or idx >= len(slides_meta):
+                continue
+            target = slides_meta[idx]
+            if "durationSec" in s_snap:
+                try:
+                    target["studioDurationSec"] = max(1.0, float(s_snap["durationSec"]))
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(s_snap.get("stepTimes"), list):
+                target["stepTimes"] = [float(t) for t in s_snap["stepTimes"]]
+            if isinstance(s_snap.get("audioCues"), list):
+                cues_copy = []
+                for c in s_snap["audioCues"]:
+                    if isinstance(c, dict):
+                        c_copy = dict(c)
+                        ak = c_copy.get("audioKey")
+                        if ak:
+                            needed_audio_keys.add(ak)
+                        cues_copy.append(c_copy)
+                target["audioCues"] = cues_copy
+            if "requireAllClicks" in s_snap:
+                target["requireAllClicks"] = s_snap["requireAllClicks"]
+            if "isQuiz" in s_snap:
+                target["isQuiz"] = bool(s_snap["isQuiz"])
+            if isinstance(s_snap.get("correctTriggers"), list):
+                target["correctTriggers"] = list(s_snap["correctTriggers"])
+            if "tocTitle" in s_snap:
+                target["tocTitle"] = str(s_snap["tocTitle"] or "")
+            if "tocHidden" in s_snap:
+                target["tocHidden"] = bool(s_snap["tocHidden"])
+            if "tocLevel" in s_snap:
+                raw_lvl = s_snap["tocLevel"]
+                target["tocLevel"] = 1 if raw_lvl == "child" else (0 if raw_lvl in (None, "", "topic") else max(0, int(raw_lvl or 0)))
+            if isinstance(s_snap.get("transition"), dict):
+                target["transition"] = dict(s_snap["transition"])
+
+    restored_audio = _restore_stashed_audio_keys(needed_audio_keys)
+
+    if isinstance(ps_in, dict):
+        ps = dict(active_presentation.get("player_settings") or DEFAULT_PLAYER_SETTINGS)
+        if ps_in.get("playbackMode") in ("autoplay", "selfpaced"):
+            ps["playbackMode"] = ps_in["playbackMode"]
+        if ps_in.get("navMode") in ("strict", "free"):
+            ps["navMode"] = ps_in["navMode"]
+        if ps_in.get("resumeMode") in ("always", "prompt", "restart"):
+            ps["resumeMode"] = ps_in["resumeMode"]
+        for bkey in ("reportScore", "showMute", "showMenu", "showSpeed"):
+            if bkey in ps_in:
+                ps[bkey] = bool(ps_in[bkey])
+        if ps_in.get("playerTheme") in ("dark", "light"):
+            ps["playerTheme"] = ps_in["playerTheme"]
+        if isinstance(ps_in.get("audioLanguages"), list):
+            ps["audioLanguages"] = _sanitize_audio_languages(ps_in["audioLanguages"])
+            if ps.get("defaultAudioLang") not in ps["audioLanguages"]:
+                ps["defaultAudioLang"] = ps["audioLanguages"][0]
+        if "defaultAudioLang" in ps_in:
+            d_name = str(ps_in.get("defaultAudioLang") or "").strip()[:40]
+            langs = _sanitize_audio_languages(ps.get("audioLanguages"))
+            if d_name in langs:
+                ps["defaultAudioLang"] = d_name
+        active_presentation["player_settings"] = ps
+
+    active_presentation["dirty"] = True
+    _schedule_studio_state_save(dirty=True)
+    return jsonify({
+        "status": "success",
+        "restoredAudioCount": restored_audio,
+        "playerSettings": active_presentation.get("player_settings", DEFAULT_PLAYER_SETTINGS),
+    })
+
+
 @app.route('/preview', methods=['GET'])
 def handle_preview():
     _load_persisted_state()
@@ -2093,6 +2528,17 @@ def handle_preview():
     return Response(html_content, mimetype="text/html; charset=utf-8")
 
 
+def _inject_standalone_html_flag(html_content):
+    # Mark standalone HTML exports so browsers prompt for a single click to unlock audio autoplay.
+    if html_content and "window.__STANDALONE_HTML__ = true" not in html_content:
+        return html_content.replace(
+            "</head>",
+            "<script>window.__STANDALONE_HTML__ = true;</script></head>",
+            1,
+        )
+    return html_content
+
+
 @app.route('/download', methods=['GET'])
 @app.route('/download/html', methods=['GET'])
 def handle_download():
@@ -2101,6 +2547,8 @@ def handle_download():
     html_content = active_presentation.get("html")
     if not html_content:
         return Response("No converted presentation found.", status=404)
+
+    html_content = _inject_standalone_html_flag(html_content)
 
     filename = f"{active_presentation['name']}.html"
     safe_filename = urllib.parse.quote(filename)
@@ -2224,6 +2672,7 @@ def api_studio_export_save():
         return Response("No converted presentation found.", status=404)
 
     if kind == "html":
+        html_content = _inject_standalone_html_flag(html_content)
         with open(save_path, "w", encoding="utf-8") as hf:
             hf.write(html_content)
         return jsonify({"status": "saved", "path": save_path})

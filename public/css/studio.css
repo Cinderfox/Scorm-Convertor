@@ -128,8 +128,12 @@ header {
 .toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-shrink: 0;
+}
+
+.toolbar-actions .divider-v {
+  margin: 0 4px;
 }
 
 .btn {
@@ -874,6 +878,8 @@ select.select-dark {
 
 .prop-group {
   flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -887,6 +893,9 @@ select.select-dark {
   font-size: 12px;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .prop-sub {
@@ -1463,19 +1472,80 @@ label.prop-field {
     position: fixed;
     top: 60px;
     right: 20px;
-    background: #f7efe6;
-    border: 1px solid #e0ac73;
-    border-left: 5px solid #c88d52;
-    color: #1a1109;
-    padding: 11px 16px;
-    border-radius: 8px;
-    font-size: 13px;
+    max-width: min(380px, calc(100vw - 32px));
+    background: #2a2019;
+    border: 1.5px solid rgba(224, 172, 115, 0.72);
+    color: var(--text-primary);
+    padding: 10px 15px;
+    border-radius: 10px;
+    font-size: 12.5px;
     font-weight: 600;
     letter-spacing: 0.01em;
     display: none;
+    align-items: center;
+    gap: 9px;
     z-index: 9800;
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(224, 172, 115, 0.14);
+    backdrop-filter: blur(10px);
+    overflow-wrap: anywhere;
+    word-break: break-word;
     animation: toastSlideIn 0.18s ease-out;
+  }
+  .toast-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(224, 172, 115, 0.28);
+    border-top-color: var(--accent);
+    flex-shrink: 0;
+    animation: studioSpin 0.7s linear infinite;
+  }
+  .audio-ctx-menu {
+    position: fixed;
+    z-index: 9999;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    padding: 5px;
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+    min-width: 172px;
+  }
+  .audio-ctx-item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 9px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .audio-ctx-item:hover {
+    background: var(--bg-hover);
+  }
+  .audio-ctx-item svg {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+  .audio-ctx-item.is-danger {
+    color: #fca5a5;
+  }
+  .audio-ctx-item.is-danger:hover {
+    background: rgba(239, 68, 68, 0.16);
+    color: #fecaca;
+  }
+  .audio-ctx-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 6px;
   }
 
   @keyframes toastSlideIn {

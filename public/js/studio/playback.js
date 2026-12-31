@@ -37,11 +37,15 @@ function pauseStudioPlayback() {
     updatePlayButtonIcon(false);
   }
   stopPreviewAudio();
+  document.querySelectorAll('#monitor-stage video').forEach(v => {
+    try { v.pause(); } catch (_) { }
+  });
 }
 
 function deleteAudioClipsInstant(keys) {
   const list = Array.isArray(keys) ? keys.filter(Boolean) : [keys].filter(Boolean);
   if (!list.length) return;
+  if (typeof pushStudioHistory === 'function') pushStudioHistory(list.length > 1 ? `Delete ${list.length} audio clips` : 'Delete audio');
   const delSet = new Set(list);
   list.forEach(k => stopPreviewAudioKey(k));
   studioState.slides.forEach(s => {
@@ -69,9 +73,9 @@ window.addEventListener('click', () => {
 });
 
 function playStudioTriggerAudio(slide, triggerStepIdx) {
-  stopPreviewAudio();
-  const cue = (slide.audioCues || []).find(c => Number(c.triggerStep) === Number(triggerStepIdx));
+  const cue = (slide.audioCues || []).find(c => c.triggerStep !== null && c.triggerStep !== undefined && Number(c.triggerStep) === Number(triggerStepIdx));
   if (!cue) return;
+  stopPreviewAudio();
   const a = new Audio(`/api/studio/audio/${encodeURIComponent(cue.audioKey)}`);
   a.volume = cue.volume ?? 1;
   a.loop = !!cue.loop;
@@ -250,6 +254,19 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
+  const keyLower = (e.key || '').toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (keyLower === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      if (typeof undoStudio === 'function') undoStudio();
+      return;
+    }
+    if (keyLower === 'y' || (keyLower === 'z' && e.shiftKey)) {
+      e.preventDefault();
+      if (typeof redoStudio === 'function') redoStudio();
+      return;
+    }
+  }
   if (e.code === 'Space') {
     e.preventDefault();
     togglePlay();
@@ -345,6 +362,7 @@ async function attachAudioFilesAt(filesInput, targetSec, targetLang = null) {
   const times = getSlideStepTimes(studioState.slides[loc.slideIndex]);
   const stepBaseSec = times[loc.stepIndex] || 0;
   const delayAfterStepMs = Math.max(0, Math.round((loc.offsetSec - stepBaseSec) * 1000));
+  if (typeof pushStudioHistory === 'function') pushStudioHistory(files.length > 1 ? `Add ${files.length} audio clips` : 'Add audio');
   studioState.slides[loc.slideIndex].audioCues = studioState.slides[loc.slideIndex].audioCues || [];
   const cues = studioState.slides[loc.slideIndex].audioCues;
 
